@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { balanceShare, Wallet, withWallet } from './Wallet.preload.ts';
 import type { Review } from './Wallet.preload.ts';
@@ -74,6 +74,9 @@ export function WalletPanel({
   const [loginEmail, setLoginEmail] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const passwordId = useId();
+  const codeInput = useRef<HTMLInputElement>(null);
   const [code, setCode] = useState('');
   const [otp, setOtp] = useState('');
   const [target, setTarget] = useState('');
@@ -128,6 +131,9 @@ export function WalletPanel({
       if (w.view().signedIn) await w.refreshPortfolio();
     });
   }, [chatId]);
+  useEffect(() => {
+    if (view?.challenge && !busy) codeInput.current?.focus();
+  }, [busy, view?.challenge]);
   const assets = view?.portfolio?.currencies ?? [];
   const balances = view?.portfolio?.balances ?? [];
   const selected = currency || balances[0]?.currency || assets[0]?.code || '';
@@ -335,19 +341,27 @@ export function WalletPanel({
       </>
     );
   }
+  const signedOut = view != null && !view.signedIn;
   return (
-    <section className="letknow-wallet" aria-label="LetKnow wallet">
-      <header>
-        <div>
-          <small>LetKnow Pay</small>
-          <h1>{review?.title ?? (page === 'Asset' ? selected : page)}</h1>
-        </div>
-        {close && (
-          <button type="button" onClick={close} disabled={busy}>
-            Close
-          </button>
-        )}
-      </header>
+    <section
+      className={signedOut ? 'letknow-wallet wallet-sign-in' : 'letknow-wallet'}
+      aria-label="LetKnow wallet"
+    >
+      {(!signedOut || close) && (
+        <header>
+          {!signedOut && (
+            <div>
+              <small>LetKnow Pay</small>
+              <h1>{review?.title ?? (page === 'Asset' ? selected : page)}</h1>
+            </div>
+          )}
+          {close && (
+            <button type="button" onClick={close} disabled={busy}>
+              Close
+            </button>
+          )}
+        </header>
+      )}
       <fieldset disabled={busy}>
         <legend className="wallet-sr">Wallet controls</legend>
         {view?.signedIn && (
@@ -363,9 +377,11 @@ export function WalletPanel({
             ))}
           </nav>
         )}
-        {error && <p role="alert">{error}</p>}
+        {!signedOut && error && <p role="alert">{error}</p>}
         {note && <p role="status">{note}</p>}
-        {busy && <p aria-live="polite">Contacting the wallet service…</p>}
+        {busy && !signedOut && (
+          <p aria-live="polite">Contacting the wallet service…</p>
+        )}
         {view?.outcome && (
           <aside>
             <p>{view.outcome}</p>
@@ -375,23 +391,37 @@ export function WalletPanel({
             </button>
           </aside>
         )}
-        {view && !view.signedIn && (
+        {signedOut && (
           <form
+            className="wallet-auth-card"
             onSubmit={e => {
               e.preventDefault();
               void run(async w => {
                 await w.login(loginEmail, password, code);
                 setPassword('');
+                setShowPassword(false);
                 await afterLogin(w);
               });
             }}
           >
-            <h2>Sign in to LetKnow Pay</h2>
+            <div className="wallet-auth-mark" aria-hidden="true" />
+            <div className="wallet-auth-heading">
+              <h1>
+                {view.challenge ? 'Verify your sign-in' : 'Connect your wallet'}
+              </h1>
+              <p>
+                {view.challenge
+                  ? 'Enter the code from your authenticator app.'
+                  : 'Sign in to LetKnow Pay to link your wallet to this staging account and pay contacts in chats.'}
+              </p>
+            </div>
             {view.challenge ? (
               <label>
                 Authenticator code
                 <input
+                  ref={codeInput}
                   required
+                  inputMode="numeric"
                   autoComplete="one-time-code"
                   value={code}
                   onChange={e => setCode(e.target.value)}
@@ -400,32 +430,65 @@ export function WalletPanel({
             ) : (
               <>
                 <label>
-                  Email
+                  Email address
                   <input
                     type="email"
                     autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     required
                     value={loginEmail}
                     onChange={e => setLoginEmail(e.target.value)}
                   />
                 </label>
-                <label>
-                  Password
-                  <input
-                    type="password"
-                    autoComplete="current-password"
-                    required
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                  />
-                </label>
+                <div className="wallet-auth-password">
+                  <label htmlFor={passwordId}>Password</label>
+                  <div>
+                    <input
+                      id={passwordId}
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      required
+                      value={password}
+                      onChange={e => setPassword(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      aria-label={
+                        showPassword ? 'Hide password' : 'Show password'
+                      }
+                      onClick={() => setShowPassword(!showPassword)}
+                    >
+                      {showPassword ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
+                </div>
               </>
             )}
-            <p>
-              Signing in links this wallet to your staging Signal account for
-              contact payments.
-            </p>
-            <button className="primary">Sign in</button>
+            {error && <p role="alert">{error}</p>}
+            <button className="primary" type="submit" aria-live="polite">
+              {busy
+                ? view.challenge
+                  ? 'Verifying…'
+                  : 'Signing in…'
+                : view.challenge
+                  ? 'Verify code'
+                  : 'Sign in'}
+            </button>
+            {view.challenge && (
+              <button
+                className="wallet-auth-back"
+                type="button"
+                onClick={() =>
+                  void run(async w => {
+                    w.cancelSignIn();
+                    setCode('');
+                  })
+                }
+              >
+                Back to sign-in
+              </button>
+            )}
           </form>
         )}
         {view?.signedIn && (

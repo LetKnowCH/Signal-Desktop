@@ -153,6 +153,10 @@ $NavTabs__ProfileAvatar__size: 28px;
   }
 }
 
+.NavTabs__ItemIcon--Wallet {
+  @include NavTabs__Icon('../images/icons/v3/payment/payment.svg');
+}
+
 .NavTabs__ItemIcon--Calls {
   @include NavTabs__Icon('../images/icons/v3/phone/phone.svg');
   .NavTabs__Item:active &,
@@ -177,6 +181,7 @@ $NavTabs__ProfileAvatar__size: 28px;
   display: grid;
   grid-template-rows:
     [Chats] auto
+    [Wallet] auto
     [Calls] auto
     [Stories] auto
     1fr
@@ -189,6 +194,9 @@ $NavTabs__ProfileAvatar__size: 28px;
 .NavTabs__Item--Chats {
   grid-row: Chats;
 }
+.NavTabs__Item--Wallet {
+  grid-row: Wallet;
+}
 .NavTabs__Item--Calls {
   grid-row: Calls;
 }
@@ -197,6 +205,11 @@ $NavTabs__ProfileAvatar__size: 28px;
 }
 .NavTabs__Item--Settings {
   grid-row: Settings;
+}
+
+.NavTabs__WalletToggle {
+  flex: none;
+  padding-top: var(--title-bar-drag-area-height);
 }
 
 .NavTabs__TabPanel {

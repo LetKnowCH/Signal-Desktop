@@ -228,20 +228,42 @@ export class Wallet {
     };
     await save(this.state);
   }
+  cancelSignIn() {
+    challenge = undefined;
+  }
   async login(email: string, password: string, code: string) {
     if (this.state.session || this.state.outcome)
       throw Error('Check your current wallet first.');
-    const reply = challenge
-      ? await request(endpoint('2fa/verify'), 'POST', {
-          challengeId: challenge,
-          code,
-        })
-      : await request(endpoint('login'), 'POST', {
-          email: email.trim(),
-          password,
-          deviceName: 'LetKnow Desktop Staging',
-          deviceId: this.state.deviceId,
-        });
+    const verifying = Boolean(challenge);
+    const reply = await (
+      challenge
+        ? request(endpoint('2fa/verify'), 'POST', {
+            challengeId: challenge,
+            code,
+          })
+        : request(endpoint('login'), 'POST', {
+            email: email.trim(),
+            password,
+            deviceName: 'LetKnow Desktop Staging',
+            deviceId: this.state.deviceId,
+          })
+    ).catch((error: unknown) => {
+      if (error instanceof HttpError) {
+        if (error.status === 401)
+          throw Error(
+            verifying
+              ? 'Check the authenticator code and try again.'
+              : 'Check your email address and password and try again.'
+          );
+        if (error.status === 429)
+          throw Error('Too many attempts. Wait a moment and try again.');
+      }
+      if (!(error instanceof HttpError))
+        throw Error(
+          'Could not reach LetKnow Pay. Check your connection and try again.'
+        );
+      throw error;
+    });
     if (reply.status === 202) {
       challenge = z
         .object({ data: z.object({ challengeId: z.string() }) })

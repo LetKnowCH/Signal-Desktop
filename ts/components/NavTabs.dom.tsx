@@ -314,7 +314,30 @@ export function NavTabs({
       </nav>
       {renderWalletTab && (
         <TabPanel id={NavTab.Wallet} className="NavTabs__TabPanel">
-          {renderWalletTab}
+          {() => (
+            <>
+              {navTabsCollapsed && (
+                <div className="NavTabs__WalletToggle">
+                  <NavTabsToggle
+                    i18n={i18n}
+                    navTabsCollapsed={navTabsCollapsed}
+                    onToggleNavTabsCollapse={onToggleNavTabsCollapse}
+                    hasFailedStorySends={hasFailedStorySends}
+                    hasPendingUpdate={hasPendingUpdate}
+                    otherTabsUnreadCount={
+                      getUnreadCountForBadge(
+                        unreadConversationsStats,
+                        unreadCountBadgeType
+                      ) +
+                      unreadCallsCount +
+                      unreadStoriesCount
+                    }
+                  />
+                </div>
+              )}
+              {renderWalletTab()}
+            </>
+          )}
         </TabPanel>
       )}
       <TabPanel id={NavTab.Chats} className="NavTabs__TabPanel">
