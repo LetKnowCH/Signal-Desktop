@@ -1,8 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useId, useRef, useState } from 'react';
 
-import { balanceShare, Wallet, withWallet } from './Wallet.preload.ts';
-import type { Review } from './Wallet.preload.ts';
+import {
+  balanceShare,
+  convertSendAmount,
+  Wallet,
+  withWallet,
+} from './Wallet.preload.ts';
+import {
+  ActionTiles,
+  Coin,
+  WalletIcon,
+  WalletOverview,
+  WalletReview,
+  WalletSheet,
+  Segments,
+  amountText,
+  walletActions as actions,
+} from './WalletDesign.dom.tsx';
+import type { WalletAction } from './WalletDesign.dom.tsx';
+import type { Activity, Review } from './Wallet.preload.ts';
 
 type Page =
   | 'Wallets'
@@ -14,7 +31,7 @@ type Page =
   | 'Activity'
   | 'Account'
   | 'Shops';
-const actions = ['Deposit', 'Withdraw', 'Exchange', 'Send'] as const;
+
 function date(value: number) {
   return new Date(value).toLocaleString();
 }
@@ -62,10 +79,24 @@ export function WalletPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
+  const [offline, setOffline] = useState(false);
+  const [confirmHistory, setConfirmHistory] = useState(false);
+  async function refreshPortfolio(w: Wallet) {
+    try {
+      await w.refreshPortfolio();
+      setOffline(false);
+    } catch (e) {
+      setOffline(true);
+      throw e;
+    }
+  }
   const [currency, setCurrency] = useState('');
   const [report, setReport] = useState<'EUR' | 'USD'>('EUR');
   const [hidden, setHidden] = useState(false);
-  const [filter, setFilter] = useState('All');
+  const [filter, setFilter] = useState('Crypto');
+  const [origin, setOrigin] = useState<string>();
+  const [picker, setPicker] = useState<'from' | 'to'>();
+  const [detailOptions, setDetailOptions] = useState(false);
   const [funded, setFunded] = useState(false);
   const [fiatInput, setFiatInput] = useState(false);
   const [historyType, setHistoryType] = useState('');
@@ -99,6 +130,18 @@ export function WalletPanel({
   const [historyPage, setHistoryPage] = useState(1);
   const [more, setMore] = useState(false);
   const [signout, setSignout] = useState(false);
+  const [days, setDays] = useState(30);
+  const [periodHistory, setPeriodHistory] = useState<Activity[]>([]);
+  const [contactSheet, setContactSheet] = useState(false);
+  const [originalUnits, setOriginalUnits] = useState<string>();
+  const [retryEstimate, setRetryEstimate] = useState(0);
+  const [estimate, setEstimate] = useState<{
+    key: string;
+    exchange?: Awaited<ReturnType<Wallet['estimateExchange']>>;
+    withdraw?: Awaited<ReturnType<Wallet['estimateWithdrawal']>>;
+    error?: string;
+  }>();
+  const quoteTask = useRef(Promise.resolve());
   const inflight = useRef(false);
   async function run(fn: (w: Wallet) => Promise<void>) {
     if (inflight.current) return;
@@ -107,6 +150,7 @@ export function WalletPanel({
     setError('');
     setNote('');
     try {
+      await quoteTask.current;
       await withWallet(async w => {
         try {
           await fn(w);
@@ -128,7 +172,7 @@ export function WalletPanel({
   useEffect(() => {
     void run(async w => {
       setView(w.view());
-      if (w.view().signedIn) await w.refreshPortfolio();
+      if (w.view().signedIn) await refreshPortfolio(w);
     });
   }, [chatId]);
   useEffect(() => {
@@ -140,10 +184,130 @@ export function WalletPanel({
   const current = assets.find(a => a.code === selected);
   const balance = balances.find(b => b.currency === selected);
   const history = view?.history ?? [];
+  const validAmount =
+    /^\d{1,40}(?:\.\d{1,18})?$/.test(amount) && /[1-9]/.test(amount);
+  const key = JSON.stringify([
+    page,
+    selected,
+    target,
+    amount,
+    report,
+    fiatInput,
+    retryEstimate,
+  ]);
+  const price = estimate?.key === key ? estimate : undefined;
+  useEffect(() => {
+    setEstimate(undefined);
+    if (
+      !validAmount ||
+      !selected ||
+      !view?.signedIn ||
+      review ||
+      busy ||
+      (page !== 'Withdraw' && (page !== 'Exchange' || !target))
+    )
+      return;
+    let live = true;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    const timer = setTimeout(() => {
+      quoteTask.current = quoteTask.current.then(async () => {
+        if (!live || inflight.current) return;
+        try {
+          const data = await withWallet(async w =>
+            page === 'Exchange'
+              ? { exchange: await w.estimateExchange(selected, target, amount) }
+              : {
+                  withdraw: await w.estimateWithdrawal(
+                    selected,
+                    report,
+                    amount,
+                    fiatInput
+                  ),
+                }
+          );
+          if (live) {
+            setEstimate({ key, ...data });
+            expiry = setTimeout(() => {
+              if (live) setEstimate({ key, error: 'Estimate expired.' });
+            }, 60000);
+          }
+        } catch {
+          if (live)
+            setEstimate({
+              key,
+              error:
+                page === 'Exchange'
+                  ? 'Could not get an exchange rate.'
+                  : 'Could not calculate withdrawal fees.',
+            });
+        }
+      });
+    }, 400);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      clearTimeout(expiry);
+    };
+  }, [
+    validAmount,
+    selected,
+    view?.signedIn,
+    review,
+    busy,
+    page,
+    target,
+    amount,
+    report,
+    fiatInput,
+    key,
+  ]);
+  const reported =
+    report === 'EUR' ? balance?.balance_eur : balance?.balance_usd;
+  const sendConversion =
+    selected === report
+      ? amount
+      : convertSendAmount(
+          amount,
+          balance?.balance ?? '',
+          reported ?? '',
+          fiatInput,
+          Boolean(current?.isFiat)
+        );
+  const equivalent =
+    page === 'Send'
+      ? fiatInput
+        ? (originalUnits ?? sendConversion)
+        : sendConversion
+      : fiatInput
+        ? price?.withdraw?.cryptoAmount
+        : price?.withdraw?.fiatAmount;
+  async function loadPeriod(w: Wallet, period: number, pageNumber = 1) {
+    setDays(period);
+    setHistoryPage(pageNumber);
+    if (period === 30) {
+      setMore(await w.activity(pageNumber));
+      return;
+    }
+    const result = await w.activityPage(pageNumber, period);
+    setPeriodHistory(prev =>
+      pageNumber === 1
+        ? result.data
+        : [
+            ...new Map(
+              [...prev, ...result.data].map(row => [row.operationId, row])
+            ).values(),
+          ]
+    );
+    setMore(result.hasMorePages);
+  }
   async function loadPage(w: Wallet, p: Page, c: string) {
+    if (offline) {
+      setDays(30);
+      setMore(false);
+      return;
+    }
     if (p === 'Activity' || p === 'Asset') {
-      setHistoryPage(1);
-      setMore(await w.activity());
+      await loadPeriod(w, 30);
     }
     if (p === 'Shops') setShops(await w.shops());
     if (p === 'Exchange') {
@@ -158,12 +322,19 @@ export function WalletPanel({
       if (assets.find(a => a.code === c)?.isFiat) {
         const data = await w.banks(c);
         setBanks(data);
-        setBank(String(data.banks[0]?.id ?? ''));
+        setBank(data.banks.length === 1 ? String(data.banks[0]?.id) : '');
       } else setDeposit(await w.cryptoDeposit(c));
     }
   }
   function go(p: Page, c = selected) {
+    if (actions.some(a => a === p) && (page === 'Wallets' || page === 'Asset'))
+      setOrigin(page === 'Asset' ? selected : undefined);
+    setPicker(undefined);
+    setEstimate(undefined);
+    setPickerFilter('All');
+    setOriginalUnits(undefined);
     setFiatInput(false);
+    setContactSheet(false);
     setHistoryType('');
     setPage(p);
     setCurrency(c);
@@ -173,6 +344,7 @@ export function WalletPanel({
     setBanks(undefined);
     setBank('');
     setEmail('');
+    if (!chatId && (p !== 'Send' || page !== 'Send')) setContact('');
     setAddress('');
     setTag('');
     setComment('');
@@ -183,6 +355,28 @@ export function WalletPanel({
     setSignout(false);
     void run(w => loadPage(w, p, c));
   }
+  function back() {
+    if (review) {
+      setReview(undefined);
+      return;
+    }
+    if (chatId && close) {
+      close();
+      return;
+    }
+    if (origin && actions.some(a => a === page)) go('Asset', origin);
+    else go('Wallets');
+  }
+  function openAction(a: WalletAction) {
+    const cryptoFirst =
+      a === 'Withdraw' ||
+      (page === 'Wallets' && a === 'Deposit' && assets.some(x => x.isCrypto));
+    const eligible = cryptoFirst ? assets.filter(x => x.isCrypto) : assets;
+    go(
+      a,
+      eligible.some(x => x.code === selected) ? selected : eligible[0]?.code
+    );
+  }
   async function afterLogin(w: Wallet) {
     if (!w.view().signedIn) return;
     setPassword('');
@@ -192,53 +386,102 @@ export function WalletPanel({
     } catch {
       setNote('Signed in. Open Account to retry your wallet link.');
     }
-    await w.refreshPortfolio();
+    await refreshPortfolio(w);
+  }
+  function copyValue(label: string, value: string) {
+    void navigator.clipboard.writeText(value).then(
+      () => setNote(label + ' copied.'),
+      () => setError('Could not copy ' + label + '.')
+    );
   }
   const display = (v: string | null | undefined) =>
     hidden ? '••••' : (v ?? 'Unavailable');
+  const amountLabel =
+    page === 'Send'
+      ? 'Amount to send'
+      : page === 'Withdraw'
+        ? 'Amount to withdraw'
+        : page === 'Deposit'
+          ? 'Amount to deposit'
+          : 'Amount';
+  const amountUnit = fiatInput ? report : selected;
   const amountInput = (
-    <>
-      <label>
-        Amount
+    <div className="wk-card wk-amount">
+      <div className="wk-card-line">
+        <label htmlFor={passwordId + '-amount'}>{amountLabel}</label>
+        {page !== 'Deposit' && balance && (
+          <div className="wk-percent">
+            {(page === 'Exchange' ? [100] : [25, 50, 75, 100]).map(v => (
+              <button
+                type="button"
+                key={v}
+                onClick={() => {
+                  setFiatInput(false);
+                  setOriginalUnits(undefined);
+                  setAmount(balanceShare(balance.balance, v));
+                }}
+              >
+                {v === 100 ? 'MAX' : v + '%'}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="wk-card-line">
         <input
+          id={passwordId + '-amount'}
           inputMode="decimal"
-          value={amount}
-          onChange={e => setAmount(e.target.value)}
+          maxLength={40}
           required
+          placeholder="0.0"
+          value={amount}
+          onChange={e => {
+            setAmount(e.target.value);
+            setOriginalUnits(undefined);
+          }}
         />
-      </label>
-      {page === 'Withdraw' && (
-        <label>
-          Amount currency
-          <select
-            value={fiatInput ? report : selected}
-            onChange={e => {
-              setFiatInput(e.target.value === report);
-              setAmount('');
+        <Coin code={amountUnit} />
+        <span>{amountUnit}</span>
+        {(page === 'Withdraw' ||
+          (page === 'Send' && selected !== report && reported && balance)) && (
+          <button
+            className="wk-unit-swap"
+            type="button"
+            aria-label="Switch amount currency"
+            disabled={Boolean(amount) && equivalent == null}
+            onClick={() => {
+              setOriginalUnits(
+                !fiatInput && page === 'Send' && validAmount
+                  ? amount
+                  : undefined
+              );
+              setAmount(equivalent ?? '');
+              setFiatInput(!fiatInput);
             }}
           >
-            <option>{selected}</option>
-            <option>{report}</option>
+            <WalletIcon name="Exchange" />
+          </button>
+        )}
+      </div>
+      {(page === 'Withdraw' || page === 'Send') && (
+        <div className="wk-card-line">
+          <small>
+            {equivalent
+              ? '≈ ' + equivalent + ' ' + (fiatInput ? selected : report)
+              : '—'}
+          </small>
+          <select
+            aria-label="Reporting currency"
+            disabled={fiatInput}
+            value={report}
+            onChange={e => setReport(e.target.value as 'EUR' | 'USD')}
+          >
+            <option>EUR</option>
+            <option>USD</option>
           </select>
-        </label>
-      )}
-      {page !== 'Deposit' && balance && (
-        <div className="wallet-actions" aria-label="Percentage of balance">
-          {[25, 50, 75, 100].map(v => (
-            <button
-              type="button"
-              key={v}
-              onClick={() => {
-                setFiatInput(false);
-                setAmount(balanceShare(balance.balance, v));
-              }}
-            >
-              {v}%
-            </button>
-          ))}
         </div>
       )}
-    </>
+    </div>
   );
   const assetChoices = assets.filter(a =>
     page === 'Withdraw'
@@ -247,151 +490,267 @@ export function WalletPanel({
         ? pairs.some(p => p.from === a.code)
         : true
   );
-  const visibleAssets = assetChoices.filter(
-    a =>
-      pickerFilter === 'All' ||
-      (pickerFilter === 'Crypto'
-        ? a.isCrypto
-        : pickerFilter === 'Fiat'
-          ? a.isFiat
-          : a.code.startsWith(pickerFilter))
-  );
+  function showPicker(which: 'from' | 'to') {
+    setPickerFilter('All');
+    setPicker(which);
+  }
+  const pickerAssets =
+    picker === 'to'
+      ? assets.filter(a =>
+          pairs.some(q => q.from === selected && q.to === a.code)
+        )
+      : assetChoices;
+  const chooseAsset = (c: string) => {
+    if (picker === 'to') {
+      setAmount('');
+      setTarget(c);
+      setPicker(undefined);
+      return;
+    }
+    go(page, c);
+  };
   const currencyInput = (
-    <>
-      <label>
-        Asset filter
-        <select
-          value={pickerFilter}
-          onChange={e => setPickerFilter(e.target.value)}
-        >
-          {['All', 'Fiat', 'Crypto', 'USDT', 'USDC'].map(f => (
-            <option key={f}>{f}</option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Currency
-        <select value={selected} onChange={e => go(page, e.target.value)}>
-          {assetChoices
-            .filter(a => a.code === selected || visibleAssets.includes(a))
-            .map(a => (
-              <option key={a.code} value={a.code}>
-                {a.name} ({a.code}) ·{' '}
-                {display(
-                  balances.find(b => b.currency === a.code)?.balance ?? '0'
-                )}
-              </option>
-            ))}
-        </select>
-      </label>
-    </>
+    <button
+      className="wk-currency-field wk-card"
+      type="button"
+      onClick={() => showPicker('from')}
+    >
+      <small>{page === 'Exchange' ? 'You pay' : 'Choose currency'}</small>
+      <span>
+        <Coin code={selected} />
+        <b>{current?.name ?? selected}</b>
+        <WalletIcon name="down" />
+      </span>
+      {page !== 'Deposit' && (
+        <small>
+          Available: {display(balance?.balance)} {selected}
+        </small>
+      )}
+    </button>
   );
   function historyRows(single: boolean) {
-    const entries = history.filter(
+    const group = (type: string) =>
+      type.includes('DEPOSIT')
+        ? 'Deposit'
+        : type.includes('WITHDRAW') || type === 'SELL_CRYPTO_TO_BANK'
+          ? 'Withdrawal'
+          : type.includes('BY_WALLET')
+            ? 'Exchange'
+            : type.includes('_USER')
+              ? 'Send'
+              : type;
+    const entries = (single && days !== 30 ? periodHistory : history).filter(
       h =>
-        !single ||
-        [h.currencyCode, h.baseCurrencyCode, h.quotedCurrencyCode].includes(
-          selected
-        )
+        (!single ||
+          [h.currencyCode, h.baseCurrencyCode, h.quotedCurrencyCode].includes(
+            selected
+          )) &&
+        (!historyType || group(h.operationType) === historyType)
     );
     return (
-      <>
-        <h3>Recent activity</h3>
-        {view?.historyAt && <small>Saved {date(view.historyAt)}</small>}
-        <label>
-          Transaction type
-          <select
-            value={historyType}
-            onChange={e => setHistoryType(e.target.value)}
-          >
-            <option value="">All</option>
-            {[...new Set(entries.map(h => h.operationType))].map(t => (
-              <option key={t}>{t}</option>
-            ))}
-          </select>
-        </label>
-        {entries
-          .filter(h => !historyType || h.operationType === historyType)
-          .map(h => (
-            <div className="wallet-row" key={h.operationId}>
-              <span>
-                {h.operationType}
-                <small>{date(h.createdAt * 1000)}</small>
-              </span>
-              <span>
-                {display(h.amount ?? h.baseAmount)}{' '}
-                {h.currencyCode ?? h.baseCurrencyCode}
-                <small>{h.status}</small>
-              </span>
+      <div className="wk-list">
+        <div className="wk-tools">
+          <h2>{single ? 'Wallet activity' : 'Last 30 days'}</h2>
+          {single && (
+            <button
+              className="wk-round"
+              disabled={offline}
+              aria-label="Activity options"
+              onClick={() => setDetailOptions(true)}
+            >
+              <WalletIcon name="options" />
+            </button>
+          )}
+        </div>
+        <Segments
+          choices={['All', 'Deposit', 'Withdrawal', 'Exchange', 'Send']}
+          selected={historyType || 'All'}
+          onSelect={v => setHistoryType(v === 'All' ? '' : v)}
+          label="Transaction type"
+        />
+        {entries.map(h => (
+          <div className="wk-card wk-history" key={h.operationId}>
+            <div>
+              <b>{h.operationType.toLowerCase().replaceAll('_', ' ')}</b>
+              <small>{h.status === 'success' ? 'Done' : h.status}</small>
             </div>
-          ))}
-        {!entries.length && <p>No saved transactions for this view.</p>}
+            <strong>
+              {hidden
+                ? '••••'
+                : [
+                    [h.amount, h.currencyCode],
+                    [h.baseAmount, h.baseCurrencyCode],
+                    [h.quotedAmount, h.quotedCurrencyCode],
+                  ]
+                    .filter(([n, c]) => n != null && c)
+                    .map(([n, c]) => amountText(n) + ' ' + c)
+                    .join(' / ')}
+            </strong>
+            <small>{date(h.createdAt * 1000)}</small>
+          </div>
+        ))}
+        {!entries.length && !busy && (
+          <p>No matching activity in the last {single ? days : 30} days.</p>
+        )}
+        {view?.historyAt && <small>Saved {date(view.historyAt)}</small>}
         {more && (
           <button
             onClick={() =>
               void run(async w => {
-                setMore(await w.activity(historyPage + 1));
-                setHistoryPage(historyPage + 1);
+                await loadPeriod(w, single ? days : 30, historyPage + 1);
               })
             }
           >
-            Load more
+            Load more activity
           </button>
         )}
-      </>
+      </div>
     );
   }
+  const profile =
+    window.ConversationController?.getOurConversation()?.attributes;
+  const initials = [profile?.profileName, profile?.profileFamilyName]
+    .filter(Boolean)
+    .join(' ')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map(part => part.slice(0, 1).toUpperCase())
+    .join('');
+  function acknowledgeResult() {
+    void run(async w => {
+      await w.acknowledge();
+      if (page !== 'Activity') {
+        setAmount('');
+        setAddress('');
+        setEmail('');
+        setContact(chatId ?? '');
+        setReview(undefined);
+        setPage('Wallets');
+        if (chatId) close?.();
+      }
+    });
+  }
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    panel.current?.scrollTo({ top: 0, behavior: 'instant' });
+  }, [page, review, view?.signedIn, view?.outcome]);
   const signedOut = view != null && !view.signedIn;
   return (
     <section
-      className={signedOut ? 'letknow-wallet wallet-sign-in' : 'letknow-wallet'}
+      ref={panel}
+      className={
+        signedOut
+          ? 'letknow-wallet wallet-sign-in'
+          : 'letknow-wallet wallet-android'
+      }
       aria-label="LetKnow wallet"
     >
-      {(!signedOut || close) && (
+      {signedOut && close && (
         <header>
-          {!signedOut && (
-            <div>
-              <small>LetKnow Pay</small>
-              <h1>{review?.title ?? (page === 'Asset' ? selected : page)}</h1>
-            </div>
-          )}
-          {close && (
-            <button type="button" onClick={close} disabled={busy}>
-              Close
-            </button>
-          )}
+          <button type="button" onClick={close}>
+            Close
+          </button>
         </header>
       )}
-      <fieldset disabled={busy}>
+      <fieldset disabled={busy && (signedOut || page !== 'Wallets')}>
         <legend className="wallet-sr">Wallet controls</legend>
-        {view?.signedIn && (
-          <nav aria-label="Wallet navigation">
-            {(['Wallets', 'Activity', 'Shops', 'Account'] as const).map(p => (
+        {view?.signedIn &&
+          (!view.outcome || page === 'Activity') &&
+          page !== 'Wallets' &&
+          page !== 'Asset' && (
+            <div className="wk-topline wk-page-title">
               <button
-                aria-current={page === p ? 'page' : undefined}
-                key={p}
-                onClick={() => go(p)}
+                type="button"
+                className="wk-round"
+                aria-label="Back"
+                onClick={back}
               >
-                {p}
+                <WalletIcon name="back" />
               </button>
-            ))}
-          </nav>
+              <h1>
+                {review?.title ??
+                  (page === 'Account' ? 'Wallet account' : page)}
+              </h1>
+            </div>
+          )}
+        {view?.signedIn && ['Activity', 'Shops'].includes(page) && (
+          <div className="wk-inset">
+            <Segments
+              choices={
+                offline
+                  ? ['Wallets', 'Activity']
+                  : ['Wallets', 'Shops', 'Activity']
+              }
+              selected={page}
+              label="Wallet sections"
+              onSelect={v => go(v as Page)}
+            />
+          </div>
         )}
-        {!signedOut && error && <p role="alert">{error}</p>}
+        {!signedOut && error && page !== 'Wallets' && (
+          <p role="alert">{error}</p>
+        )}
+        {!view && error && <p role="alert">{error}</p>}
         {note && <p role="status">{note}</p>}
-        {busy && !signedOut && (
-          <p aria-live="polite">Contacting the wallet service…</p>
+        {busy && !signedOut && (page !== 'Wallets' || !view) && (
+          <p role="status">Updating wallet…</p>
         )}
         {view?.outcome && (
-          <aside>
-            <p>{view.outcome}</p>
-            <button onClick={() => go('Activity')}>Check activity</button>{' '}
-            <button onClick={() => void run(w => w.acknowledge())}>
-              I checked the result
-            </button>
+          <aside className="wk-result">
+            <h2>
+              {view.outcome.startsWith('Result unknown')
+                ? 'Check transaction status'
+                : 'Request accepted'}
+            </h2>
+            <p role="status">{view.outcome}</p>
+            <div className="wk-footer">
+              {view.signedIn && page !== 'Activity' && (
+                <button onClick={() => go('Activity')}>
+                  View wallet activity
+                </button>
+              )}
+              <button
+                className="primary"
+                onClick={() =>
+                  view.outcome?.startsWith('Result unknown')
+                    ? setConfirmHistory(true)
+                    : acknowledgeResult()
+                }
+              >
+                {view.outcome.startsWith('Result unknown')
+                  ? 'I checked transaction history'
+                  : 'Done'}
+              </button>
+            </div>
+            {confirmHistory && (
+              <WalletSheet
+                title="Have you checked the transaction?"
+                close={() => setConfirmHistory(false)}
+              >
+                <p>
+                  Check the transaction in your wallet activity before you make
+                  another payment.
+                </p>
+                <div className="wk-footer">
+                  <button onClick={() => setConfirmHistory(false)}>
+                    Cancel
+                  </button>
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      setConfirmHistory(false);
+                      acknowledgeResult();
+                    }}
+                  >
+                    I checked
+                  </button>
+                </div>
+              </WalletSheet>
+            )}
           </aside>
         )}
-        {signedOut && (
+        {signedOut && !view?.outcome && (
           <form
             className="wallet-auth-card"
             onSubmit={e => {
@@ -404,268 +763,344 @@ export function WalletPanel({
               });
             }}
           >
-            <div className="wallet-auth-mark" aria-hidden="true" />
+            <img
+              className="wk-wordmark"
+              src="images/letknow/letknow_wordmark.svg"
+              alt="LetKnow Pay Global"
+            />
             <div className="wallet-auth-heading">
               <h1>
-                {view.challenge ? 'Verify your sign-in' : 'Connect your wallet'}
+                {view.challenge
+                  ? 'Two-factor authentication'
+                  : chatId
+                    ? 'Sign in to send money'
+                    : 'Sign in to your wallet'}
               </h1>
               <p>
                 {view.challenge
                   ? 'Enter the code from your authenticator app.'
-                  : 'Sign in to LetKnow Pay to link your wallet to this staging account and pay contacts in chats.'}
+                  : 'Use your LetKnow Pay account.'}
               </p>
             </div>
-            {view.challenge ? (
-              <label>
-                Authenticator code
-                <input
-                  ref={codeInput}
-                  required
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={code}
-                  onChange={e => setCode(e.target.value)}
-                />
-              </label>
-            ) : (
-              <>
+            <div className="wallet-credentials">
+              {!view.challenge && <h2>Wallet account</h2>}
+              {view.challenge ? (
                 <label>
-                  Email address
+                  Authenticator code
                   <input
-                    type="email"
-                    autoComplete="username"
-                    autoCapitalize="none"
-                    spellCheck={false}
+                    ref={codeInput}
                     required
-                    value={loginEmail}
-                    onChange={e => setLoginEmail(e.target.value)}
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    value={code}
+                    onChange={e =>
+                      setCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                    }
+                    pattern="[0-9]{6}"
                   />
                 </label>
-                <div className="wallet-auth-password">
-                  <label htmlFor={passwordId}>Password</label>
-                  <div>
+              ) : (
+                <>
+                  <label>
+                    Email address
                     <input
-                      id={passwordId}
-                      type={showPassword ? 'text' : 'password'}
-                      autoComplete="current-password"
+                      type="email"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      spellCheck={false}
                       required
-                      value={password}
-                      onChange={e => setPassword(e.target.value)}
+                      value={loginEmail}
+                      onChange={e => setLoginEmail(e.target.value)}
                     />
-                    <button
-                      type="button"
-                      aria-label={
-                        showPassword ? 'Hide password' : 'Show password'
-                      }
-                      onClick={() => setShowPassword(!showPassword)}
-                    >
-                      {showPassword ? 'Hide' : 'Show'}
-                    </button>
+                  </label>
+                  <div className="wallet-auth-password">
+                    <label htmlFor={passwordId}>Password</label>
+                    <div>
+                      <input
+                        id={passwordId}
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        required
+                        value={password}
+                        onChange={e => setPassword(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        aria-label={
+                          showPassword ? 'Hide password' : 'Show password'
+                        }
+                        onClick={() => setShowPassword(!showPassword)}
+                      >
+                        {showPassword ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </>
-            )}
-            {error && <p role="alert">{error}</p>}
-            <button className="primary" type="submit" aria-live="polite">
-              {busy
-                ? view.challenge
-                  ? 'Verifying…'
-                  : 'Signing in…'
-                : view.challenge
-                  ? 'Verify code'
-                  : 'Sign in'}
-            </button>
-            {view.challenge && (
+                </>
+              )}
+              {!view.challenge && (
+                <p className="wallet-link-notice">
+                  Signing in links your wallet to this staging account so
+                  contacts can send you payments. The wallet directory uses an
+                  access token to verify your LetKnow account.
+                </p>
+              )}
+              {error && <p role="alert">{error}</p>}
               <button
-                className="wallet-auth-back"
-                type="button"
-                onClick={() =>
-                  void run(async w => {
-                    w.cancelSignIn();
-                    setCode('');
-                  })
+                className="primary"
+                type="submit"
+                disabled={
+                  view.challenge
+                    ? code.length !== 6
+                    : !loginEmail.trim() || !password
                 }
+                aria-live="polite"
               >
-                Back to sign-in
+                {busy
+                  ? view.challenge
+                    ? 'Verifying…'
+                    : 'Signing in…'
+                  : view.challenge
+                    ? 'Verify code'
+                    : 'Sign in'}
               </button>
-            )}
+              {view.challenge && (
+                <button
+                  className="wallet-auth-back"
+                  type="button"
+                  onClick={() =>
+                    void run(async w => {
+                      w.cancelSignIn();
+                      setCode('');
+                    })
+                  }
+                >
+                  Use another account
+                </button>
+              )}
+            </div>
           </form>
         )}
-        {view?.signedIn && (
+        {view?.signedIn && (!view.outcome || page === 'Activity') && (
           <>
+            {offline && (
+              <div className="wk-offline wk-card">
+                <img src="images/letknow/letknow_bird.svg" alt="" />
+                <h2>Wallet offline</h2>
+                <p>
+                  {view.portfolio
+                    ? 'Saved wallet data is read only.'
+                    : 'Reconnect to load your balances and activity.'}
+                </p>
+                <button
+                  disabled={busy}
+                  onClick={() => void run(refreshPortfolio)}
+                >
+                  Reconnect
+                </button>
+              </div>
+            )}
             {page === 'Wallets' && (
-              <>
-                <div className="wallet-summary">
-                  <span>Total balance</span>
-                  <strong>
-                    {display(
-                      report === 'EUR'
-                        ? view.portfolio?.eur
-                        : view.portfolio?.usd
-                    )}{' '}
-                    {report}
-                  </strong>
-                  <div>
-                    <select
-                      aria-label="Reporting currency"
-                      value={report}
-                      onChange={e => setReport(e.target.value as 'EUR' | 'USD')}
-                    >
-                      <option>EUR</option>
-                      <option>USD</option>
-                    </select>{' '}
-                    <button onClick={() => setHidden(!hidden)}>
-                      {hidden ? 'Show balances' : 'Hide balances'}
-                    </button>
-                  </div>
-                  {view.portfolio && (
-                    <small>
-                      Saved {date(view.portfolio.saved)}
-                      {view.portfolio.ratesAt &&
-                        ' · Rates ' +
-                          date(Number(view.portfolio.ratesAt) * 1000)}
-                    </small>
-                  )}
-                </div>
-                <div className="wallet-actions">
-                  {actions.map(a => (
-                    <button
-                      key={a}
-                      onClick={() =>
-                        go(
-                          a,
-                          a === 'Withdraw' && !current?.isCrypto
-                            ? assets.find(x => x.isCrypto)?.code
-                            : selected
-                        )
-                      }
-                    >
-                      {a}
-                    </button>
-                  ))}
-                </div>
-                <div className="wallet-filters">
-                  <label>
-                    Assets
-                    <select
-                      value={filter}
-                      onChange={e => setFilter(e.target.value)}
-                    >
-                      {['All', 'Crypto', 'Fiat'].map(f => (
-                        <option key={f}>{f}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={funded}
-                      onChange={e => setFunded(e.target.checked)}
-                    />{' '}
-                    Hide zero balances
-                  </label>
-                  <button onClick={() => void run(w => w.refreshPortfolio())}>
-                    Refresh
-                  </button>
-                </div>
-                {assets
-                  .filter(
-                    a =>
-                      filter === 'All' ||
-                      (filter === 'Crypto' ? a.isCrypto : a.isFiat)
-                  )
-                  .map(a => {
-                    const b = balances.find(i => i.currency === a.code);
-                    if (funded && !Number(b?.balance)) return null;
-                    return (
-                      <button
-                        key={a.code}
-                        className="wallet-row"
-                        onClick={() => go('Asset', a.code)}
-                      >
-                        <span>
-                          {a.name}
-                          <small>{a.code}</small>
-                        </span>
-                        <span>
-                          {display(b?.balance ?? '0')}
-                          <small>
-                            {display(
-                              report === 'EUR' ? b?.balance_eur : b?.balance_usd
-                            )}{' '}
-                            {report}
-                          </small>
-                        </span>
-                      </button>
-                    );
-                  })}
-              </>
+              <WalletOverview
+                portfolio={view.portfolio}
+                busy={busy}
+                offline={offline}
+                hidden={hidden}
+                filter={filter}
+                funded={funded}
+                report={report}
+                initials={initials}
+                error={error}
+                setHidden={() => setHidden(!hidden)}
+                setReport={setReport}
+                setFilter={setFilter}
+                setFunded={() => setFunded(!funded)}
+                refresh={() => void run(refreshPortfolio)}
+                open={p => {
+                  if (busy) return;
+                  if (p === 'Activity' || p === 'Shops' || p === 'Account')
+                    go(p);
+                  else openAction(p);
+                }}
+                openAsset={c => {
+                  if (!busy) go('Asset', c);
+                }}
+              />
             )}
             {page === 'Asset' && (
               <>
-                <h2>
-                  {display(balance?.balance ?? '0')} {selected}
-                </h2>
-                <div className="wallet-actions">
-                  {actions
-                    .filter(a => a !== 'Withdraw' || current?.isCrypto)
-                    .map(a => (
-                      <button key={a} onClick={() => go(a)}>
-                        {a}
-                      </button>
-                    ))}
+                <div className="wk-hero wk-hero-asset">
+                  <div className="wk-topline">
+                    <button
+                      className="wk-round"
+                      aria-label="Back"
+                      onClick={back}
+                    >
+                      <WalletIcon name="back" />
+                    </button>
+                    <h1>{current?.name ?? selected}</h1>
+                    <Coin code={selected} />
+                  </div>
+                  <div className="wk-balance-label">Balance</div>
+                  <div className="wk-report-line">
+                    <strong>
+                      {hidden ? '••••' : amountText(balance?.balance)}{' '}
+                      {selected}
+                    </strong>
+                    <button
+                      className="wk-eye"
+                      aria-label={hidden ? 'Show balances' : 'Hide balances'}
+                      onClick={() => setHidden(!hidden)}
+                    >
+                      <WalletIcon name={hidden ? 'show' : 'hide'} />
+                    </button>
+                  </div>
+                  {!hidden && balance && (
+                    <small>
+                      ≈ {report === 'EUR' ? '€' : '$'}
+                      {amountText(
+                        report === 'EUR'
+                          ? balance.balance_eur
+                          : balance.balance_usd,
+                        true
+                      )}
+                    </small>
+                  )}
+                  {view.portfolio?.ratesAt && (
+                    <small className="wk-rates">
+                      Rates updated:{' '}
+                      {date(Number(view.portfolio.ratesAt) * 1000)}
+                    </small>
+                  )}
+                  <ActionTiles
+                    onAction={openAction}
+                    allowed={a =>
+                      !offline &&
+                      (a !== 'Withdraw' || Boolean(current?.isCrypto))
+                    }
+                  />
                 </div>
                 {historyRows(true)}
+                {detailOptions && (
+                  <WalletSheet
+                    title="Activity options"
+                    close={() => setDetailOptions(false)}
+                  >
+                    {[7, 30, 90].map(n => (
+                      <button
+                        key={n}
+                        className="wk-choice"
+                        aria-pressed={days === n}
+                        onClick={() => {
+                          setDetailOptions(false);
+                          void run(w => loadPeriod(w, n));
+                        }}
+                      >
+                        Last {n} days
+                      </button>
+                    ))}
+                    <button
+                      className="wk-choice"
+                      onClick={() => {
+                        setReport(report === 'EUR' ? 'USD' : 'EUR');
+                        setDetailOptions(false);
+                      }}
+                    >
+                      Show balance in {report === 'EUR' ? 'USD' : 'EUR'}
+                    </button>
+                    <button
+                      className="wk-choice"
+                      onClick={() => {
+                        setDetailOptions(false);
+                        void run(async w => {
+                          await refreshPortfolio(w);
+                          await loadPage(w, 'Asset', selected);
+                        });
+                      }}
+                    >
+                      Refresh wallet
+                    </button>
+                  </WalletSheet>
+                )}
               </>
             )}
             {page === 'Activity' && historyRows(false)}
             {page === 'Shops' && (
-              <>
+              <div className="wk-list">
                 {shops.length ? (
                   shops.map((s, i) => (
-                    <div className="wallet-row" key={s + i}>
+                    <div className="wk-card" key={s + i}>
                       {s}
                     </div>
                   ))
                 ) : (
-                  <p>No shops to show.</p>
+                  <p>No shops on this account.</p>
                 )}
-              </>
+              </div>
             )}
             {page === 'Account' && (
-              <>
-                <h2>Wallet account</h2>
-                <p>
-                  {view.linked
-                    ? 'Linked to your Signal account.'
-                    : 'Wallet link pending.'}
-                </p>
-                {!view.linked && (
-                  <button onClick={() => void run(w => w.link())}>
-                    Link my wallet
-                  </button>
-                )}
-                <button onClick={() => setSignout(true)}>Sign out</button>
-                {signout && (
-                  <aside>
-                    Sign out and clear saved balances and activity?{' '}
+              <div className="wk-list">
+                <div className="wk-card wk-account">
+                  <div>
+                    <img src="images/letknow/letknow_bird.svg" alt="" />
+                    <div>
+                      <h2>LetKnow wallet</h2>
+                      <small>
+                        {view.linked ? '✓ Linked' : 'Wallet link pending'}
+                      </small>
+                    </div>
+                  </div>
+                  <p>
+                    {view.linked
+                      ? 'Your contacts can send money to this wallet from a chat.'
+                      : 'Link your wallet to receive payments from your contacts.'}
+                  </p>
+                  {!view.linked && (
                     <button
-                      onClick={() =>
-                        void run(async w => {
-                          await w.logout();
-                          setPage('Wallets');
-                        })
-                      }
+                      className="primary"
+                      disabled={offline}
+                      onClick={() => void run(w => w.link())}
                     >
-                      Confirm sign-out
-                    </button>{' '}
-                    <button onClick={() => setSignout(false)}>Cancel</button>
-                  </aside>
+                      Link my wallet
+                    </button>
+                  )}
+                </div>
+                <button
+                  className="wk-card wk-choice"
+                  onClick={() => setSignout(true)}
+                >
+                  Sign out of wallet <span aria-hidden="true">›</span>
+                </button>
+                {signout && (
+                  <WalletSheet
+                    title="Sign out of your wallet?"
+                    close={() => setSignout(false)}
+                  >
+                    <p>
+                      You will need to sign in to use this wallet again. Your
+                      chats stay available.
+                    </p>
+                    <div className="wk-footer">
+                      <button onClick={() => setSignout(false)}>Cancel</button>
+                      <button
+                        onClick={() => {
+                          setSignout(false);
+                          void run(async w => {
+                            await w.logout();
+                            setPage('Wallets');
+                          });
+                        }}
+                      >
+                        Sign out
+                      </button>
+                    </div>
+                  </WalletSheet>
                 )}
-              </>
+              </div>
             )}
-            {actions.some(a => a === page) && !review && (
+            {!offline && actions.some(a => a === page) && !review && (
               <form
+                className="wk-form"
+                data-page={page}
                 onSubmit={e => {
                   e.preventDefault();
                   void run(async w => {
@@ -673,7 +1108,7 @@ export function WalletPanel({
                       setReview(
                         await w.transfer(
                           selected,
-                          amount,
+                          fiatInput ? (equivalent ?? '') : amount,
                           email,
                           contact || undefined,
                           Boolean(chatId && contact === chatId)
@@ -709,49 +1144,74 @@ export function WalletPanel({
                   });
                 }}
               >
-                {currencyInput}
-                {page === 'Deposit' && deposit && (
-                  <>
-                    <img
-                      width="180"
-                      height="180"
-                      src={providerQr(deposit.qrCodeSvgBase64)}
-                      alt="Deposit address QR code"
-                    />
-                    <label>
-                      Deposit address
-                      <input readOnly value={deposit.address} />
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void navigator.clipboard.writeText(deposit.address)
-                      }
-                    >
-                      Copy address
-                    </button>
-                    <p>{deposit.network}</p>
-                    {(deposit.destinationTag ?? deposit.address2) && (
-                      <label>
-                        Include this destination tag
-                        <input
-                          readOnly
-                          value={
-                            deposit.destinationTag ?? deposit.address2 ?? ''
-                          }
-                        />
-                      </label>
-                    )}
-                  </>
+                {page === 'Deposit' && (
+                  <Segments
+                    label="Deposit type"
+                    choices={['Crypto', 'Fiat']}
+                    selected={current?.isFiat ? 'Fiat' : 'Crypto'}
+                    onSelect={v => {
+                      const next = assets.find(a =>
+                        v === 'Crypto' ? a.isCrypto : a.isFiat
+                      );
+                      if (next) go('Deposit', next.code);
+                    }}
+                  />
                 )}
-                {page === 'Deposit' && banks && (
+                {page !== 'Exchange' && currencyInput}
+                {page === 'Deposit' && deposit && (
+                  <div className="wk-card wk-deposit-card">
+                    {providerQr(deposit.qrCodeSvgBase64) && (
+                      <img
+                        className="wk-qr"
+                        src={providerQr(deposit.qrCodeSvgBase64)}
+                        alt="Deposit address QR code"
+                      />
+                    )}
+                    {(
+                      [
+                        ['Wallet address', deposit.address],
+                        [
+                          'Destination tag',
+                          deposit.destinationTag ?? deposit.address2,
+                        ],
+                        ['Network', deposit.network],
+                      ] as const
+                    ).map(
+                      ([label, value]) =>
+                        value && (
+                          <div key={label} className="wk-bank-field">
+                            <div className="wk-card-line">
+                              <b>{label}</b>
+                              <button
+                                type="button"
+                                aria-label={'Copy ' + label}
+                                onClick={() => copyValue(label, value)}
+                              >
+                                <img
+                                  alt=""
+                                  src="images/icons/v3/copy/copy.svg"
+                                />
+                              </button>
+                            </div>
+                            <span>{value}</span>
+                          </div>
+                        )
+                    )}
+                  </div>
+                )}
+                {page !== 'Exchange' &&
+                  (page !== 'Deposit' || current?.isFiat) &&
+                  amountInput}
+                {page === 'Deposit' && current?.isFiat && (
                   <label>
                     Settlement account
                     <select
+                      required
                       value={bank}
                       onChange={e => setBank(e.target.value)}
                     >
-                      {banks.banks.map(b => (
+                      <option value="">Select bank account</option>
+                      {banks?.banks.map(b => (
                         <option key={b.id} value={b.id}>
                           {b.bankName} {b.iban}
                         </option>
@@ -759,102 +1219,240 @@ export function WalletPanel({
                     </select>
                   </label>
                 )}
-                {(page !== 'Deposit' || current?.isFiat) && amountInput}
                 {page === 'Send' && (
-                  <>
-                    {chatId ? (
-                      <p>Recipient from this direct chat</p>
-                    ) : (
-                      <>
+                  <div className="wk-card wk-recipient">
+                    <div className="wk-card-line">
+                      <b>{contact ? 'Recipient' : 'Recipient email'}</b>
+                      {!chatId && (
                         <button
                           type="button"
                           onClick={() =>
-                            void run(async w => setContacts(await w.contacts()))
+                            void run(async w => {
+                              setContacts(await w.contacts());
+                              setContactSheet(true);
+                            })
                           }
                         >
-                          Find linked contacts
+                          Contacts
                         </button>
-                        <label>
-                          Recipient
-                          <select
-                            value={contact}
-                            onChange={e => setContact(e.target.value)}
-                          >
-                            <option value="">Use email</option>
-                            {contacts.map(c => (
-                              <option key={c.id} value={c.id}>
-                                {c.name}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        {!contact && (
-                          <label>
-                            Recipient email
-                            <input
-                              type="email"
-                              required
-                              value={email}
-                              onChange={e => setEmail(e.target.value)}
-                            />
-                          </label>
+                      )}
+                    </div>
+                    {contact ? (
+                      <div className="wk-card-line">
+                        <span>
+                          {contacts.find(c => c.id === contact)?.name ??
+                            window.ConversationController?.get(
+                              contact
+                            )?.getTitle() ??
+                            'Recipient from this chat'}
+                        </span>
+                        {!chatId && (
+                          <button type="button" onClick={() => setContact('')}>
+                            Clear
+                          </button>
                         )}
-                      </>
+                      </div>
+                    ) : (
+                      <input
+                        type="email"
+                        required
+                        aria-label="Recipient email"
+                        placeholder="Enter recipient email"
+                        value={email}
+                        onChange={e => setEmail(e.target.value)}
+                      />
                     )}
-                  </>
+                    {contactSheet && (
+                      <WalletSheet
+                        title="Select contact"
+                        close={() => setContactSheet(false)}
+                      >
+                        {contacts.length ? (
+                          contacts.map(c => (
+                            <button
+                              type="button"
+                              key={c.id}
+                              className="wk-choice"
+                              onClick={() => {
+                                setContact(c.id);
+                                setContactSheet(false);
+                              }}
+                            >
+                              {c.name}
+                            </button>
+                          ))
+                        ) : (
+                          <p>No linked contacts available.</p>
+                        )}
+                      </WalletSheet>
+                    )}
+                  </div>
                 )}
                 {page === 'Exchange' && (
-                  <label>
-                    Receive
-                    <select
-                      value={target}
-                      onChange={e => setTarget(e.target.value)}
+                  <div className="wk-exchange">
+                    <div className="wk-card">
+                      <b>You pay</b>
+                      <button
+                        type="button"
+                        className="wk-currency-chip"
+                        onClick={() => showPicker('from')}
+                      >
+                        <Coin code={selected} />
+                        {current?.name} · {selected}
+                        <WalletIcon name="down" />
+                      </button>
+                      {amountInput}
+                      <small>
+                        Available: {display(balance?.balance)} {selected}
+                      </small>
+                    </div>
+                    <button
+                      className="wk-swap"
+                      type="button"
+                      aria-label="Reverse exchange pair"
+                      disabled={
+                        !pairs.some(p => p.from === target && p.to === selected)
+                      }
+                      onClick={() => {
+                        setCurrency(target);
+                        setTarget(selected);
+                        setAmount('');
+                      }}
                     >
-                      {pairs
-                        .filter(p => p.from === selected)
-                        .map(p => (
-                          <option key={p.to}>{p.to}</option>
-                        ))}
-                    </select>
-                  </label>
+                      <WalletIcon name="Exchange" />
+                    </button>
+                    <div className="wk-card">
+                      <b>You receive</b>
+                      <button
+                        className="wk-currency-chip"
+                        type="button"
+                        onClick={() => showPicker('to')}
+                      >
+                        <Coin code={target} />
+                        {assets.find(a => a.code === target)?.name} · {target}
+                        <WalletIcon name="down" />
+                      </button>
+                      {price?.exchange ? (
+                        <>
+                          <strong>{amountText(price.exchange.receive)}</strong>
+                          <small>
+                            1 {price.exchange.body.baseCurrency} ≈{' '}
+                            {price.exchange.rate}{' '}
+                            {price.exchange.body.quotedCurrency}
+                          </small>
+                          <small>
+                            Processing fee: {price.exchange.fee}{' '}
+                            {price.exchange.feeCurrency}
+                          </small>
+                        </>
+                      ) : (
+                        <small role="status">
+                          {price?.error ??
+                            (validAmount
+                              ? 'Calculating estimate…'
+                              : 'Estimated amount')}
+                        </small>
+                      )}
+                      {price?.error && (
+                        <button
+                          type="button"
+                          onClick={() => setRetryEstimate(i => i + 1)}
+                        >
+                          Refresh estimate
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 )}
                 {page === 'Withdraw' && (
                   <>
-                    <label>
-                      Withdrawal address
-                      <input
-                        required
-                        value={address}
-                        onChange={e => setAddress(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      Destination tag (optional)
-                      <input
-                        value={tag}
-                        onChange={e => setTag(e.target.value)}
-                      />
-                    </label>
-                    {(['Address', 'Tag'] as const).map(field => (
-                      <label key={field}>
-                        Scan {field.toLowerCase()} from QR image
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={e => {
-                            const f = e.target.files?.[0];
-                            if (f)
-                              void scanImage(f)
-                                .then(v =>
-                                  field === 'Address'
-                                    ? setAddress(v)
-                                    : setTag(v)
-                                )
-                                .catch(err => setError(err.message));
-                          }}
-                        />
-                      </label>
-                    ))}
+                    {(['Address', 'Destination tag'] as const).map(
+                      (field, index) => (
+                        <div className="wk-card" key={field}>
+                          <div className="wk-card-line">
+                            <label htmlFor={passwordId + '-address' + index}>
+                              {field}
+                            </label>
+                            <label
+                              className="wk-scan"
+                              title={'Scan ' + field + ' from QR image'}
+                            >
+                              <img
+                                alt=""
+                                src="images/icons/v3/qr_code/qr_code.svg"
+                              />
+                              <input
+                                type="file"
+                                accept="image/*"
+                                aria-label={'Scan ' + field + ' from QR image'}
+                                onChange={e => {
+                                  const f = e.target.files?.[0];
+                                  if (f)
+                                    void scanImage(f)
+                                      .then(v =>
+                                        index === 0 ? setAddress(v) : setTag(v)
+                                      )
+                                      .catch(err => setError(err.message));
+                                }}
+                              />
+                            </label>
+                          </div>
+                          <input
+                            id={passwordId + '-address' + index}
+                            required={index === 0}
+                            maxLength={255}
+                            placeholder={
+                              index === 0
+                                ? 'Enter or paste a wallet address'
+                                : 'Optional'
+                            }
+                            value={index === 0 ? address : tag}
+                            onChange={e =>
+                              index === 0
+                                ? setAddress(e.target.value)
+                                : setTag(e.target.value)
+                            }
+                          />
+                        </div>
+                      )
+                    )}
+                    <div className="wk-card">
+                      <div className="wk-card-line">
+                        <span>Network fee</span>
+                        <b>
+                          {price?.withdraw
+                            ? price.withdraw.networkFee + ' ' + selected
+                            : '—'}
+                        </b>
+                      </div>
+                      <div className="wk-card-line">
+                        <span>Processing fee</span>
+                        <b>
+                          {price?.withdraw
+                            ? price.withdraw.fee + ' ' + selected
+                            : '—'}
+                        </b>
+                      </div>
+                      <div className="wk-card-line">
+                        <span>Total</span>
+                        <b>
+                          {price?.withdraw
+                            ? price.withdraw.total + ' ' + selected
+                            : '—'}
+                        </b>
+                      </div>
+                      {price?.error && (
+                        <>
+                          <p role="alert">{price.error}</p>
+                          <button
+                            type="button"
+                            onClick={() => setRetryEstimate(i => i + 1)}
+                          >
+                            Try again
+                          </button>
+                        </>
+                      )}
+                    </div>
                     <label>
                       Comment (optional)
                       <input
@@ -863,45 +1461,121 @@ export function WalletPanel({
                       />
                     </label>
                     {terms && (
-                      <>
+                      <label className="wk-terms">
+                        <input
+                          type="checkbox"
+                          required
+                          checked={agree}
+                          onChange={e => setAgree(e.target.checked)}
+                        />
+                        I accept the{' '}
                         <a href={terms} target="_blank" rel="noreferrer">
-                          Read withdrawal terms
+                          withdrawal terms
                         </a>
-                        <label>
-                          <input
-                            type="checkbox"
-                            required
-                            checked={agree}
-                            onChange={e => setAgree(e.target.checked)}
-                          />{' '}
-                          I accept the withdrawal terms
-                        </label>
-                      </>
+                      </label>
                     )}
                   </>
                 )}
-                {(page !== 'Deposit' || current?.isFiat) && (
+                <div className="wk-footer">
                   <button
-                    className="primary"
-                    disabled={Boolean(view.outcome) || !selected}
+                    type="button"
+                    className={
+                      page === 'Deposit' && !current?.isFiat
+                        ? 'primary'
+                        : undefined
+                    }
+                    onClick={back}
                   >
-                    Review {page.toLowerCase()}
+                    {page === 'Deposit' && !current?.isFiat
+                      ? 'Close'
+                      : 'Cancel'}
                   </button>
+                  {(page !== 'Deposit' || current?.isFiat) && (
+                    <button
+                      className="primary"
+                      disabled={
+                        Boolean(view.outcome) ||
+                        !selected ||
+                        !validAmount ||
+                        (page === 'Deposit' && !bank) ||
+                        (page === 'Send' &&
+                          ((!contact && !email.trim()) ||
+                            (fiatInput &&
+                              (!equivalent || !/[1-9]/.test(equivalent))))) ||
+                        (page === 'Withdraw' &&
+                          (!address.trim() || !agree || !price?.withdraw)) ||
+                        (page === 'Exchange' && !price?.exchange)
+                      }
+                    >
+                      {page === 'Deposit'
+                        ? 'Continue'
+                        : page === 'Send'
+                          ? 'Review transfer'
+                          : page === 'Withdraw'
+                            ? 'Review withdrawal'
+                            : 'Review exchange'}
+                    </button>
+                  )}
+                </div>
+                {picker && (
+                  <WalletSheet
+                    title="Select currency"
+                    close={() => setPicker(undefined)}
+                  >
+                    <Segments
+                      label="Currency filter"
+                      choices={['All', 'Crypto', 'Fiat', 'USDT', 'USDC']}
+                      selected={pickerFilter}
+                      onSelect={setPickerFilter}
+                    />
+                    {pickerAssets
+                      .filter(
+                        a =>
+                          pickerFilter === 'All' ||
+                          (pickerFilter === 'Fiat'
+                            ? a.isFiat
+                            : pickerFilter === 'Crypto'
+                              ? a.isCrypto
+                              : a.code.startsWith(pickerFilter))
+                      )
+                      .map(a => (
+                        <button
+                          type="button"
+                          className="wk-choice wk-picker-row"
+                          aria-pressed={
+                            a.code === (picker === 'to' ? target : selected)
+                          }
+                          key={a.code}
+                          onClick={() => chooseAsset(a.code)}
+                        >
+                          <Coin code={a.code} />
+                          <span>
+                            <b>{a.code}</b>
+                            <small>
+                              Available:{' '}
+                              {display(
+                                balances.find(b => b.currency === a.code)
+                                  ?.balance ?? '0'
+                              )}{' '}
+                              {a.code}
+                            </small>
+                          </span>
+                        </button>
+                      ))}
+                  </WalletSheet>
                 )}
               </form>
             )}
             {review && (
-              <>
-                <dl>
-                  {review.lines
-                    .filter(([, v]) => v)
-                    .map(([k, v]) => (
-                      <div className="wallet-row" key={k}>
-                        <dt>{k}</dt>
-                        <dd>{v}</dd>
-                      </div>
-                    ))}
-                </dl>
+              <div className="wk-form">
+                <WalletReview
+                  review={review}
+                  action={page as WalletAction}
+                  copy={copyValue}
+                />
+                {page === 'Exchange' && (
+                  <small>The final rate is set when you confirm.</small>
+                )}
                 {review.withdrawal && (
                   <>
                     <button
@@ -930,23 +1604,28 @@ export function WalletPanel({
                     </label>
                   </>
                 )}
-                <button onClick={() => setReview(undefined)}>Back</button>{' '}
-                <button
-                  className="primary"
-                  disabled={Boolean(view.outcome)}
-                  onClick={() =>
-                    void run(async w => {
-                      try {
-                        await w.confirm(review, code, otp);
-                      } finally {
-                        setReview(undefined);
-                      }
-                    })
-                  }
-                >
-                  {review.confirm}
-                </button>
-              </>
+                <div className="wk-footer">
+                  <button onClick={() => setReview(undefined)}>Edit</button>{' '}
+                  <button
+                    className="primary"
+                    disabled={
+                      Boolean(view.outcome) ||
+                      (review.withdrawal && !code.trim())
+                    }
+                    onClick={() =>
+                      void run(async w => {
+                        try {
+                          await w.confirm(review, code, otp);
+                        } finally {
+                          setReview(undefined);
+                        }
+                      })
+                    }
+                  >
+                    {review.confirm}
+                  </button>
+                </div>
+              </div>
             )}
           </>
         )}

@@ -42,7 +42,8 @@ mock.module('node-fetch', {
     };
   },
 });
-const { withWallet } = await import('../../ts/letknow/Wallet.preload.ts');
+const { withWallet, convertSendAmount } =
+  await import('../../ts/letknow/Wallet.preload.ts');
 const ok = body => ({ status: 200, body });
 const login = ok({
   data: {
@@ -196,4 +197,77 @@ test('withdrawal requires a code and preserves the reviewed address and tag', as
   assert.equal(body.withdrawDestinationTag, 'test-tag');
   assert.equal(body.code, '654321');
   assert.equal(replies.length, 0);
+});
+
+test('send conversions preserve large decimal amounts and round down asset units', () => {
+  assert.equal(
+    convertSendAmount('12345678901234567890.05', '1', '1', false, true),
+    '12345678901234567890.05'
+  );
+  assert.equal(convertSendAmount('1', '1', '3', true, false), '0.33333333');
+  assert.equal(convertSendAmount('1', '3', '2', false, false), '0.67');
+  assert.equal(convertSendAmount('1', '0', '1', true, false), undefined);
+});
+
+test('asset date range does not replace the saved 30-day history', async () => {
+  const item = {
+    operationId: 'old',
+    operationType: 'CRYPTO_DEPOSIT',
+    status: 'success',
+    createdAt: 12345,
+  };
+  replies.push(
+    ok({ data: [item], hasMorePages: false }),
+    ok({ data: [], hasMorePages: false })
+  );
+  await withWallet(w => w.activity());
+  assert.deepEqual((await withWallet(w => w.activityPage(1, 7))).data, []);
+  assert.equal(
+    await withWallet(async w => w.view().history[0].operationId),
+    'old'
+  );
+});
+
+test('exchange preview is read only and review requests a fresh quote', async () => {
+  await withWallet(w => w.acknowledge());
+  const pairs = ok({
+    items: [
+      {
+        key: 'public_exchange_pairs',
+        value: [
+          {
+            baseCurrency: 'BTC',
+            quotedCurrency: 'EUR',
+            buyEnabled: true,
+            sellEnabled: false,
+          },
+        ],
+      },
+    ],
+  });
+  const terms = receive =>
+    ok({
+      baseCurrency: 'BTC',
+      quotedCurrency: 'EUR',
+      baseAmount: receive,
+      baseNetAmount: receive,
+      quotedAmount: '10',
+      quotedNetAmount: '10',
+      processingFeeAmount: '0',
+      processingFeeCurrency: 'EUR',
+      rate: '10',
+    });
+  replies.push(pairs, terms('1'), pairs, terms('0.9'));
+  const preview = await withWallet(w => w.estimateExchange('EUR', 'BTC', '10'));
+  assert.equal(preview.receive, '1');
+  await assert.rejects(withWallet(w => w.confirm(preview, '', '')));
+  const reviewed = await withWallet(w => w.exchange('EUR', 'BTC', '10'));
+  assert.equal(
+    reviewed.lines.find(([label]) => label === 'Receive')[1],
+    '0.9 BTC'
+  );
+  assert.equal(
+    calls.filter(c => c.path.endsWith('exchange/execute')).length,
+    0
+  );
 });

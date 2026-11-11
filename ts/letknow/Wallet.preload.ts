@@ -168,6 +168,14 @@ function scaled(value: string) {
   const [whole, frac = ''] = value.split('.');
   return BigInt(whole + frac.padEnd(18, '0'));
 }
+function withdrawalTotal(amount: string, fee: string, networkFee: string) {
+  const digits = (scaled(amount) + scaled(fee) + scaled(networkFee))
+    .toString()
+    .padStart(19, '0');
+  return (digits.slice(0, -18) + '.' + digits.slice(-18))
+    .replace(/0+$/, '')
+    .replace(/\.$/, '');
+}
 export function balanceShare(value: string, percent: number) {
   const n = ((scaled(value) * BigInt(percent)) / 100n)
     .toString()
@@ -175,6 +183,30 @@ export function balanceShare(value: string, percent: number) {
   return (n.slice(0, -18) + '.' + n.slice(-18))
     .replace(/0+$/, '')
     .replace(/\.$/, '');
+}
+// Convert against the same balance report displayed to the user.
+export function convertSendAmount(
+  amount: string,
+  units: string,
+  reported: string,
+  fiatInput: boolean,
+  fiatAsset: boolean
+) {
+  if (![amount, units, reported].every(s => /^\d{1,40}(\.\d{1,18})?$/.test(s)))
+    return undefined;
+  const base = scaled(units),
+    fiat = scaled(reported);
+  if (!base || !fiat) return undefined;
+  const places = fiatInput && !fiatAsset ? 8 : 2;
+  const denominator = (fiatInput ? fiat : base) * 10n ** BigInt(18 - places);
+  const numerator = scaled(amount) * (fiatInput ? base : fiat);
+  const digits = (
+    (numerator + (fiatInput ? 0n : denominator / 2n)) /
+    denominator
+  )
+    .toString()
+    .padStart(places + 1, '0');
+  return digits.slice(0, -places) + '.' + digits.slice(-places);
 }
 function positive(value: string) {
   if (scaled(value) === 0n) throw Error('Enter an amount above zero.');
@@ -357,18 +389,21 @@ export class Wallet {
     };
     await save(this.state);
   }
-  async activity(page = 1) {
+  async activityPage(page: number, days: number) {
     const now = Math.floor(Date.now() / 1000);
-    const result = z
+    return z
       .object({ data: activity.array(), hasMorePages: z.boolean() })
       .parse(
         await this.read('activities/list', {
-          dateFrom: now - 30 * 86400,
+          dateFrom: now - days * 86400,
           dateTo: now,
           page,
           perPage: 50,
         })
       );
+  }
+  async activity(page = 1) {
+    const result = await this.activityPage(page, 30);
     this.state.history = [
       ...new Map(
         [...(page === 1 ? [] : (this.state.history ?? [])), ...result.data].map(
@@ -616,7 +651,7 @@ export class Wallet {
         : []),
     ]);
   }
-  async exchange(from: string, to: string, amount: string) {
+  async estimateExchange(from: string, to: string, amount: string) {
     positive(amount);
     const pair = (await this.pairs()).find(p => p.from === from && p.to === to);
     if (!pair) throw Error('Choose a supported exchange pair.');
@@ -649,6 +684,17 @@ export class Wallet {
     const receive = pair.buy ? q.baseNetAmount : q.quotedNetAmount;
     positive(receive);
     scaled(q.processingFeeAmount);
+    return {
+      body,
+      receive,
+      rate: q.rate,
+      fee: q.processingFeeAmount,
+      feeCurrency: q.processingFeeCurrency,
+    };
+  }
+  async exchange(from: string, to: string, amount: string) {
+    const { body, receive, rate, fee, feeCurrency } =
+      await this.estimateExchange(from, to, amount);
     return this.review({
       review: {
         title: 'Review exchange',
@@ -656,8 +702,11 @@ export class Wallet {
         lines: [
           tuple('Pay', amount + ' ' + from),
           tuple('Receive', receive + ' ' + to),
-          tuple('Rate', q.rate),
-          tuple('Fee', q.processingFeeAmount + ' ' + q.processingFeeCurrency),
+          tuple(
+            'Rate',
+            rate + ' ' + body.quotedCurrency + ' per ' + body.baseCurrency
+          ),
+          tuple('Fee', fee + ' ' + feeCurrency),
         ],
       },
       body,
@@ -696,7 +745,14 @@ export class Wallet {
           scaled(amount)
     );
     positive(estimate.cryptoAmount);
-    return estimate;
+    return {
+      ...estimate,
+      total: withdrawalTotal(
+        estimate.cryptoAmount,
+        estimate.fee,
+        estimate.networkFee
+      ),
+    };
   }
   async withdrawalPolicy() {
     const cfg = z
@@ -750,9 +806,6 @@ export class Wallet {
         q.fiatCurrency === fiat &&
         scaled(q.cryptoAmount) === scaled(amount)
     );
-    const total = (scaled(amount) + scaled(q.fee) + scaled(q.networkFee))
-      .toString()
-      .padStart(19, '0');
     return this.review({
       body: { ...body, ...(comment && { comment }) },
       status: 200,
@@ -770,7 +823,7 @@ export class Wallet {
           tuple('Network fee', q.networkFee),
           tuple(
             'Total',
-            total.slice(0, -18) + '.' + total.slice(-18) + ' ' + currency
+            withdrawalTotal(amount, q.fee, q.networkFee) + ' ' + currency
           ),
         ],
       },
