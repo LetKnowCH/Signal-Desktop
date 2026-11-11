@@ -28,6 +28,7 @@ type WalletFieldProps = Pick<
   | 'id'
   | 'type'
   | 'required'
+  | 'disabled'
   | 'autoComplete'
   | 'autoCapitalize'
   | 'spellCheck'
@@ -64,6 +65,7 @@ export function WalletTextField({
     'aria-label': hint ? label : undefined,
     'aria-describedby': suffix ? fieldId + '-unit' : undefined,
     required: input.required,
+    disabled: input.disabled,
     maxLength: input.maxLength,
   };
   return (
@@ -92,6 +94,82 @@ export function WalletTextField({
         </span>
       )}
       {trailing}
+    </div>
+  );
+}
+export function LoadingText({
+  sample,
+  label,
+}: {
+  sample: string;
+  label?: string;
+}) {
+  return (
+    <span className="wk-loading-text">
+      {label && (
+        <span className="wallet-sr" role="status">
+          {label}
+        </span>
+      )}
+      <span aria-hidden="true">{sample}</span>
+    </span>
+  );
+}
+export function WalletSpinner() {
+  return <span className="wk-spin" aria-hidden="true" />;
+}
+export function DepositCode({
+  src,
+  pending,
+}: {
+  src?: string;
+  pending: boolean;
+}) {
+  const [state, setState] = useState<
+    'loading' | 'revealing' | 'ready' | 'error'
+  >('loading');
+  useEffect(() => {
+    if (state !== 'revealing') return;
+    const timer = setTimeout(() => setState('ready'), 500);
+    return () => clearTimeout(timer);
+  }, [state]);
+  if ((!pending && !src) || state === 'error')
+    return (
+      <small role="status">
+        QR code unavailable. Copy the wallet address below.
+      </small>
+    );
+  const ready = state === 'ready';
+  return (
+    <div className="wk-deposit-code">
+      <small role="status">
+        {ready ? 'Scan to deposit' : 'Loading deposit QR code…'}
+      </small>
+      <div className="wk-qr-frame">
+        {!ready && (
+          <img
+            className="wk-qr-placeholder"
+            src="images/letknow/deposit-placeholder.svg"
+            alt=""
+          />
+        )}
+        {src && (
+          <img
+            className="wk-qr"
+            src={src}
+            data-ready={ready || state === 'revealing'}
+            alt="Deposit address QR code"
+            onLoad={() =>
+              setState(
+                window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                  ? 'ready'
+                  : 'revealing'
+              )
+            }
+            onError={() => setState('error')}
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -383,6 +461,7 @@ export function WalletOverview({
               ? 'Updating balances…'
               : 'Loading balances…'
             : 'Total balance report'}
+          {busy && <WalletSpinner />}
         </div>
         <div className="wk-report-line">
           <button
@@ -391,7 +470,15 @@ export function WalletOverview({
             aria-label={'Reporting currency, ' + report}
             onClick={() => setSheet('currency')}
           >
-            <strong>{hidden ? '••••' : amountText(reportTotal)}</strong>
+            <strong>
+              {hidden ? (
+                '••••'
+              ) : !portfolio && busy ? (
+                <LoadingText label="Loading total balance" sample="00,000.00" />
+              ) : (
+                amountText(reportTotal)
+              )}
+            </strong>
             <span>
               {report}
               <WalletIcon name="down" />
@@ -408,22 +495,26 @@ export function WalletOverview({
           </button>
         </div>
         <small className="wk-rates">
-          {portfolio?.ratesAt && !error
-            ? 'Rates updated:  ' +
-              new Date(Number(portfolio.ratesAt) * 1000).toLocaleString(
-                undefined,
-                {
-                  year: 'numeric',
-                  month: '2-digit',
-                  day: '2-digit',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                  timeZoneName: 'short',
-                }
-              )
-            : portfolio
-              ? 'Last saved ' + new Date(portfolio.saved).toLocaleString()
-              : '\u00a0'}
+          {!portfolio && busy ? (
+            <LoadingText sample="Rates updated:  0000.00.00  00:00 UTC+00:00" />
+          ) : portfolio?.ratesAt && !error ? (
+            'Rates updated:  ' +
+            new Date(Number(portfolio.ratesAt) * 1000).toLocaleString(
+              undefined,
+              {
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                timeZoneName: 'short',
+              }
+            )
+          ) : portfolio ? (
+            'Last saved ' + new Date(portfolio.saved).toLocaleString()
+          ) : (
+            '\u00a0'
+          )}
         </small>
         <ActionTiles
           onAction={open}
@@ -459,9 +550,27 @@ export function WalletOverview({
         {!portfolio &&
           busy &&
           [1, 2, 3].map(i => (
-            <div key={i} aria-hidden="true" className="wk-asset wk-skeleton">
-              <i />
-              <i />
+            <div key={i} className="wk-asset wk-asset-loading">
+              <span className="wk-asset-top">
+                <span className="wk-loading-coin" />
+                <b>
+                  <LoadingText
+                    sample="Bitcoin"
+                    label={i === 1 ? 'Loading wallet balances' : undefined}
+                  />
+                </b>
+                <small>
+                  <LoadingText sample="24h / —" />
+                </small>
+              </span>
+              <span className="wk-balance">
+                <LoadingText sample={hidden ? '••••' : '0.00000000 BTC'} />
+              </span>
+              {!hidden && (
+                <small>
+                  <LoadingText sample="≈ €000.00" />
+                </small>
+              )}
             </div>
           ))}
         {portfolio && !balances?.length && (

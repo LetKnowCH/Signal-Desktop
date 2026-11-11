@@ -4,11 +4,15 @@ import { useEffect, useId, useRef, useState } from 'react';
 import {
   balanceShare,
   convertSendAmount,
+  exceedsWalletBalance,
   Wallet,
   withWallet,
 } from './Wallet.preload.ts';
 import {
   ActionTiles,
+  DepositCode,
+  LoadingText,
+  WalletSpinner,
   Coin,
   WalletIcon,
   WalletOverview,
@@ -33,6 +37,15 @@ type Page =
   | 'Account'
   | 'Shops';
 
+type WalletWork =
+  | 'read'
+  | 'action'
+  | 'contacts'
+  | 'link'
+  | 'reconnect'
+  | 'prepare'
+  | 'submit'
+  | 'code';
 function date(value: number) {
   return new Date(value).toLocaleString();
 }
@@ -77,17 +90,21 @@ export function WalletPanel({
 }) {
   const [page, setPage] = useState<Page>(chatId ? 'Send' : 'Wallets');
   const [view, setView] = useState<ReturnType<Wallet['view']>>();
-  const [busy, setBusy] = useState(false);
+  const [work, setWork] = useState<WalletWork>();
+  const [failedWork, setFailedWork] = useState<WalletWork>();
+  const busy = work != null;
+  const reading = work === 'read';
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [offline, setOffline] = useState(false);
   const [confirmHistory, setConfirmHistory] = useState(false);
   async function refreshPortfolio(w: Wallet) {
+    const id = requestId.current;
     try {
       await w.refreshPortfolio();
-      setOffline(false);
+      if (id === requestId.current) setOffline(false);
     } catch (e) {
-      setOffline(true);
+      if (id === requestId.current) setOffline(true);
       throw e;
     }
   }
@@ -143,39 +160,67 @@ export function WalletPanel({
     withdraw?: Awaited<ReturnType<Wallet['estimateWithdrawal']>>;
     error?: string;
   }>();
-  const quoteTask = useRef(Promise.resolve());
-  const inflight = useRef(false);
-  async function run(fn: (w: Wallet) => Promise<void>) {
-    if (inflight.current) return;
-    inflight.current = true;
-    setBusy(true);
+  const walletTask = useRef(Promise.resolve());
+  // Serialize provider calls. Navigation may supersede a read while the service is responding.
+  const requestId = useRef(0);
+  const activeWork = useRef<WalletWork | undefined>(undefined);
+  function cancelRead() {
+    if (activeWork.current === 'read' || activeWork.current === 'contacts') {
+      requestId.current++;
+      activeWork.current = undefined;
+      setWork(undefined);
+    }
+  }
+  function run(fn: (w: Wallet) => Promise<void>, kind: WalletWork = 'action') {
+    if (
+      activeWork.current &&
+      activeWork.current !== 'read' &&
+      activeWork.current !== 'contacts'
+    )
+      return;
+    const id = ++requestId.current;
+    const current = () => requestId.current === id;
+    activeWork.current = kind;
+    setWork(kind);
+    setFailedWork(undefined);
     setError('');
     setNote('');
-    try {
-      await quoteTask.current;
-      await withWallet(async w => {
-        try {
-          await fn(w);
-        } finally {
-          setView(w.view());
+    walletTask.current = walletTask.current.then(async () => {
+      if (!current()) return;
+      try {
+        await withWallet(async w => {
+          try {
+            await fn(w);
+          } finally {
+            if (current()) setView(w.view());
+          }
+        });
+      } catch (e) {
+        if (current()) {
+          setFailedWork(kind);
+          setError(
+            e instanceof Error && e.name !== 'ZodError'
+              ? e.message
+              : 'Unexpected response from the wallet service.'
+          );
         }
-      });
-    } catch (e) {
-      setError(
-        e instanceof Error && e.name !== 'ZodError'
-          ? e.message
-          : 'Unexpected response from the wallet service.'
-      );
-    } finally {
-      inflight.current = false;
-      setBusy(false);
-    }
+      } finally {
+        if (current()) {
+          activeWork.current = undefined;
+          setWork(undefined);
+        }
+      }
+    });
   }
   useEffect(() => {
     void run(async w => {
       setView(w.view());
       if (w.view().signedIn) await refreshPortfolio(w);
-    });
+    }, 'read');
+    return () => {
+      requestId.current++;
+      activeWork.current = undefined;
+    };
   }, [chatId]);
   useEffect(() => {
     if (view?.challenge && !busy) codeInput.current?.focus();
@@ -188,6 +233,8 @@ export function WalletPanel({
   const history = view?.history ?? [];
   const validAmount =
     /^\d{1,40}(?:\.\d{1,18})?$/.test(amount) && /[1-9]/.test(amount);
+  const insufficient =
+    page === 'Exchange' && exceedsWalletBalance(amount, balance?.balance);
   const key = JSON.stringify([
     page,
     selected,
@@ -202,6 +249,7 @@ export function WalletPanel({
     setEstimate(undefined);
     if (
       !validAmount ||
+      insufficient ||
       !selected ||
       !view?.signedIn ||
       review ||
@@ -212,8 +260,8 @@ export function WalletPanel({
     let live = true;
     let expiry: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
-      quoteTask.current = quoteTask.current.then(async () => {
-        if (!live || inflight.current) return;
+      walletTask.current = walletTask.current.then(async () => {
+        if (!live || activeWork.current) return;
         try {
           const data = await withWallet(async w =>
             page === 'Exchange'
@@ -251,6 +299,7 @@ export function WalletPanel({
       clearTimeout(expiry);
     };
   }, [
+    insufficient,
     validAmount,
     selected,
     view?.signedIn,
@@ -275,6 +324,23 @@ export function WalletPanel({
           fiatInput,
           Boolean(current?.isFiat)
         );
+  const waitingForExchange =
+    validAmount &&
+    !insufficient &&
+    Boolean(target) &&
+    !review &&
+    !price &&
+    !busy &&
+    page === 'Exchange';
+  const waitingForFees =
+    validAmount &&
+    Boolean(selected) &&
+    !review &&
+    !price &&
+    !busy &&
+    page === 'Withdraw';
+  const waitingForPairs = reading && !pairs.length && page === 'Exchange';
+  const waitingForPortfolio = reading && !view?.portfolio;
   const equivalent =
     page === 'Send'
       ? fiatInput
@@ -284,13 +350,17 @@ export function WalletPanel({
         ? price?.withdraw?.cryptoAmount
         : price?.withdraw?.fiatAmount;
   async function loadPeriod(w: Wallet, period: number, pageNumber = 1) {
+    const id = requestId.current;
+    if (pageNumber === 1) setPeriodHistory([]);
     setDays(period);
     setHistoryPage(pageNumber);
     if (period === 30) {
-      setMore(await w.activity(pageNumber));
+      const hasMore = await w.activity(pageNumber);
+      if (id === requestId.current) setMore(hasMore);
       return;
     }
     const result = await w.activityPage(pageNumber, period);
+    if (id !== requestId.current) return;
     setPeriodHistory(prev =>
       pageNumber === 1
         ? result.data
@@ -303,6 +373,7 @@ export function WalletPanel({
     setMore(result.hasMorePages);
   }
   async function loadPage(w: Wallet, p: Page, c: string) {
+    const id = requestId.current;
     if (offline) {
       setDays(30);
       setMore(false);
@@ -311,24 +382,43 @@ export function WalletPanel({
     if (p === 'Activity' || p === 'Asset') {
       await loadPeriod(w, 30);
     }
-    if (p === 'Shops') setShops(await w.shops());
+    if (p === 'Shops') {
+      const result = await w.shops();
+      if (id === requestId.current) setShops(result);
+    }
     if (p === 'Exchange') {
       const list = await w.pairs();
+      if (id !== requestId.current) return;
       setPairs(list);
       const pair = list.find(i => i.from === c) ?? list[0];
       setCurrency(pair?.from ?? '');
       setTarget(pair?.to ?? '');
     }
-    if (p === 'Withdraw') setTerms(await w.withdrawalPolicy());
+    if (p === 'Withdraw') {
+      const policy = await w.withdrawalPolicy();
+      if (id === requestId.current) setTerms(policy);
+    }
     if (p === 'Deposit' && c) {
       if (assets.find(a => a.code === c)?.isFiat) {
         const data = await w.banks(c);
+        if (id !== requestId.current) return;
         setBanks(data);
         setBank(data.banks.length === 1 ? String(data.banks[0]?.id) : '');
-      } else setDeposit(await w.cryptoDeposit(c));
+      } else {
+        const result = await w.cryptoDeposit(c);
+        if (id === requestId.current) setDeposit(result);
+      }
     }
   }
+  function loadContacts() {
+    run(async w => {
+      const id = requestId.current;
+      const result = await w.contacts();
+      if (id === requestId.current) setContacts(result);
+    }, 'contacts');
+  }
   function go(p: Page, c = selected) {
+    cancelRead();
     if (actions.some(a => a === p) && (page === 'Wallets' || page === 'Asset'))
       setOrigin(page === 'Asset' ? selected : undefined);
     setPicker(undefined);
@@ -355,7 +445,16 @@ export function WalletPanel({
     setTerms('');
     setAgree(false);
     setSignout(false);
-    void run(w => loadPage(w, p, c));
+    setMore(false);
+    setShops([]);
+    setPairs([]);
+    setTarget('');
+    if (p === 'Send' || p === 'Wallets' || p === 'Account' || offline) {
+      setDays(30);
+      setError('');
+      setFailedWork(undefined);
+      setNote('');
+    } else void run(w => loadPage(w, p, c), 'read');
   }
   function back() {
     if (review) {
@@ -434,6 +533,7 @@ export function WalletPanel({
       <div className="wk-card-line wk-amount-entry">
         <WalletTextField
           id={passwordId + '-amount'}
+          disabled={waitingForPairs || waitingForPortfolio}
           label={amountLabel}
           inputMode="decimal"
           maxLength={40}
@@ -446,7 +546,7 @@ export function WalletPanel({
             setOriginalUnits(undefined);
           }}
         />
-        {page === 'Exchange' && balance && (
+        {page === 'Exchange' && !waitingForPairs && balance && (
           <button
             type="button"
             className="wk-max"
@@ -479,9 +579,16 @@ export function WalletPanel({
       {(page === 'Withdraw' || page === 'Send') && (
         <div className="wk-card-line">
           <small>
-            {equivalent
-              ? '≈ ' + equivalent + ' ' + (fiatInput ? selected : report)
-              : '—'}
+            {waitingForFees ? (
+              <LoadingText
+                label="Calculating equivalent amount"
+                sample={'≈ 000.00 ' + (fiatInput ? selected : report)}
+              />
+            ) : equivalent ? (
+              '≈ ' + equivalent + ' ' + (fiatInput ? selected : report)
+            ) : (
+              '—'
+            )}
           </small>
           <select
             aria-label="Reporting currency"
@@ -530,13 +637,33 @@ export function WalletPanel({
     >
       <small>{page === 'Exchange' ? 'You pay' : 'Choose currency'}</small>
       <span>
-        <Coin code={selected} />
-        <b>{current?.name ?? selected}</b>
+        {waitingForPortfolio ? (
+          <span className="wk-loading-coin" />
+        ) : (
+          <Coin code={selected} />
+        )}
+        <b>
+          {waitingForPortfolio ? (
+            <LoadingText sample="Euro" label="Loading currency" />
+          ) : (
+            (current?.name ?? selected)
+          )}
+        </b>
         <WalletIcon name="down" />
       </span>
       {page !== 'Deposit' && (
         <small>
-          Available: {display(balance?.balance)} {selected}
+          Available:{' '}
+          {waitingForPortfolio ? (
+            <LoadingText
+              sample="000.00 EUR"
+              label="Loading available balance"
+            />
+          ) : (
+            <>
+              {display(balance?.balance)} {selected}
+            </>
+          )}
         </small>
       )}
     </button>
@@ -602,7 +729,25 @@ export function WalletPanel({
             <small>{date(h.createdAt * 1000)}</small>
           </div>
         ))}
-        {!entries.length && !busy && (
+        {reading && (
+          <div className="wk-card wk-history">
+            <div>
+              <b>
+                <LoadingText sample="Deposit Crypto" label="Loading activity" />
+              </b>
+              <small>
+                <LoadingText sample="Done" />
+              </small>
+            </div>
+            <strong>
+              <LoadingText sample={'0.000000 ' + (single ? selected : 'EUR')} />
+            </strong>
+            <small>
+              <LoadingText sample={date(0)} />
+            </small>
+          </div>
+        )}
+        {!entries.length && !busy && !error && (
           <p>No matching activity in the last {single ? days : 30} days.</p>
         )}
         {view?.historyAt && <small>Saved {date(view.historyAt)}</small>}
@@ -611,7 +756,7 @@ export function WalletPanel({
             onClick={() =>
               void run(async w => {
                 await loadPeriod(w, single ? days : 30, historyPage + 1);
-              })
+              }, 'read')
             }
           >
             Load more activity
@@ -651,6 +796,12 @@ export function WalletPanel({
   const filteredContacts = contacts.filter(c =>
     c.name.toLocaleLowerCase().includes(contactQuery.trim().toLocaleLowerCase())
   );
+  const operationName =
+    page === 'Withdraw'
+      ? 'withdrawal'
+      : page === 'Send'
+        ? 'transfer'
+        : page.toLowerCase();
   const signedOut = view != null && !view.signedIn;
   return (
     <section
@@ -669,7 +820,12 @@ export function WalletPanel({
           </button>
         </header>
       )}
-      <fieldset disabled={busy && (signedOut || page !== 'Wallets')}>
+      <fieldset
+        disabled={
+          busy &&
+          (signedOut || (!reading && work !== 'contacts' && page !== 'Wallets'))
+        }
+      >
         <legend className="wallet-sr">Wallet controls</legend>
         {view?.signedIn &&
           (!view.outcome || page === 'Activity') &&
@@ -704,13 +860,33 @@ export function WalletPanel({
             />
           </div>
         )}
-        {!signedOut && error && page !== 'Wallets' && (
+        {!contactSheet && !signedOut && error && page !== 'Wallets' && (
           <p role="alert">{error}</p>
         )}
         {!view && error && <p role="alert">{error}</p>}
         {note && <p role="status">{note}</p>}
-        {busy && !signedOut && (page !== 'Wallets' || !view) && (
-          <p role="status">Updating wallet…</p>
+        {!view && !error && (
+          <p role="status">
+            <WalletSpinner /> Opening wallet…
+          </p>
+        )}
+        {(work === 'prepare' || work === 'submit' || work === 'code') && (
+          <p role="status">
+            <WalletSpinner />{' '}
+            {work === 'code'
+              ? 'Requesting verification code…'
+              : (work === 'submit' ? 'Submitting ' : 'Preparing ') +
+                operationName +
+                '…'}
+          </p>
+        )}
+        {failedWork === 'read' && error && page !== 'Wallets' && !offline && (
+          <button
+            type="button"
+            onClick={() => void run(w => loadPage(w, page, selected), 'read')}
+          >
+            Try again
+          </button>
         )}
         {view?.outcome && (
           <aside className="wk-result">
@@ -901,9 +1077,15 @@ export function WalletPanel({
                 </p>
                 <button
                   disabled={busy}
-                  onClick={() => void run(refreshPortfolio)}
+                  onClick={() => void run(refreshPortfolio, 'reconnect')}
                 >
-                  Reconnect
+                  {work === 'reconnect' ? (
+                    <>
+                      <WalletSpinner /> Connecting…
+                    </>
+                  ) : (
+                    'Reconnect'
+                  )}
                 </button>
               </div>
             )}
@@ -922,7 +1104,7 @@ export function WalletPanel({
                 setReport={setReport}
                 setFilter={setFilter}
                 setFunded={() => setFunded(!funded)}
-                refresh={() => void run(refreshPortfolio)}
+                refresh={() => void run(refreshPortfolio, 'read')}
                 open={p => {
                   if (busy) return;
                   if (p === 'Activity' || p === 'Shops' || p === 'Account')
@@ -1000,7 +1182,7 @@ export function WalletPanel({
                         aria-pressed={days === n}
                         onClick={() => {
                           setDetailOptions(false);
-                          void run(w => loadPeriod(w, n));
+                          void run(w => loadPeriod(w, n), 'read');
                         }}
                       >
                         Last {n} days
@@ -1020,9 +1202,11 @@ export function WalletPanel({
                       onClick={() => {
                         setDetailOptions(false);
                         void run(async w => {
+                          const id = requestId.current;
                           await refreshPortfolio(w);
-                          await loadPage(w, 'Asset', selected);
-                        });
+                          if (id === requestId.current)
+                            await loadPage(w, 'Asset', selected);
+                        }, 'read');
                       }}
                     >
                       Refresh wallet
@@ -1034,14 +1218,18 @@ export function WalletPanel({
             {page === 'Activity' && historyRows(false)}
             {page === 'Shops' && (
               <div className="wk-list">
-                {shops.length ? (
+                {reading ? (
+                  <div className="wk-card">
+                    <LoadingText label="Loading shops" sample="Shop name" />
+                  </div>
+                ) : shops.length ? (
                   shops.map((s, i) => (
                     <div className="wk-card" key={s + i}>
                       {s}
                     </div>
                   ))
                 ) : (
-                  <p>No shops on this account.</p>
+                  !error && <p>No shops on this account.</p>
                 )}
               </div>
             )}
@@ -1066,9 +1254,15 @@ export function WalletPanel({
                     <button
                       className="primary"
                       disabled={offline}
-                      onClick={() => void run(w => w.link())}
+                      onClick={() => void run(w => w.link(), 'link')}
                     >
-                      Link my wallet
+                      {work === 'link' ? (
+                        <>
+                          <WalletSpinner /> Linking wallet…
+                        </>
+                      ) : (
+                        'Link my wallet'
+                      )}
                     </button>
                   )}
                 </div>
@@ -1108,10 +1302,9 @@ export function WalletPanel({
             {!offline && actions.some(a => a === page) && !review && (
               <form
                 className="wk-form"
-                data-page={page}
                 onSubmit={e => {
                   e.preventDefault();
-                  if (contactSheet || picker) return;
+                  if (busy || contactSheet || picker) return;
                   void run(async w => {
                     if (page === 'Send')
                       setReview(
@@ -1150,7 +1343,7 @@ export function WalletPanel({
                       setReview(
                         await w.fiatDeposit(selected, Number(bank), amount)
                       );
-                  });
+                  }, 'prepare');
                 }}
               >
                 {page === 'Deposit' && (
@@ -1167,65 +1360,89 @@ export function WalletPanel({
                   />
                 )}
                 {page !== 'Exchange' && currencyInput}
-                {page === 'Deposit' && deposit && (
-                  <div className="wk-card wk-deposit-card">
-                    {providerQr(deposit.qrCodeSvgBase64) && (
-                      <img
-                        className="wk-qr"
-                        src={providerQr(deposit.qrCodeSvgBase64)}
-                        alt="Deposit address QR code"
+                {page === 'Deposit' &&
+                  !current?.isFiat &&
+                  (deposit || reading) && (
+                    <div className="wk-card wk-deposit-card">
+                      <DepositCode
+                        key={selected}
+                        pending={reading && !deposit}
+                        src={
+                          deposit
+                            ? providerQr(deposit.qrCodeSvgBase64)
+                            : undefined
+                        }
                       />
-                    )}
-                    {(
-                      [
-                        ['Wallet address', deposit.address],
-                        [
-                          'Destination tag',
-                          deposit.destinationTag ?? deposit.address2,
-                        ],
-                        ['Network', deposit.network],
-                      ] as const
-                    ).map(
-                      ([label, value]) =>
-                        value && (
-                          <div key={label} className="wk-bank-field">
-                            <div className="wk-card-line">
-                              <b>{label}</b>
-                              <button
-                                type="button"
-                                aria-label={'Copy ' + label}
-                                onClick={() => copyValue(label, value)}
-                              >
-                                <img
-                                  alt=""
-                                  src="images/icons/v3/copy/copy.svg"
-                                />
-                              </button>
-                            </div>
-                            <span>{value}</span>
+                      {!deposit && (
+                        <div className="wk-bank-field">
+                          <b>Wallet address</b>
+                          <div>
+                            <LoadingText
+                              label="Loading wallet address"
+                              sample="0000000000000000000000000000000000"
+                            />
                           </div>
-                        )
-                    )}
-                  </div>
-                )}
+                        </div>
+                      )}
+                      {(
+                        [
+                          ['Wallet address', deposit?.address],
+                          [
+                            'Destination tag',
+                            deposit?.destinationTag ?? deposit?.address2,
+                          ],
+                          ['Network', deposit?.network],
+                        ] as const
+                      ).map(
+                        ([label, value]) =>
+                          value && (
+                            <div key={label} className="wk-bank-field">
+                              <div className="wk-card-line">
+                                <b>{label}</b>
+                                <button
+                                  type="button"
+                                  aria-label={'Copy ' + label}
+                                  onClick={() => copyValue(label, value)}
+                                >
+                                  <img
+                                    alt=""
+                                    src="images/icons/v3/copy/copy.svg"
+                                  />
+                                </button>
+                              </div>
+                              <span>{value}</span>
+                            </div>
+                          )
+                      )}
+                    </div>
+                  )}
                 {page !== 'Exchange' &&
                   (page !== 'Deposit' || current?.isFiat) &&
                   amountInput}
                 {page === 'Deposit' && current?.isFiat && (
                   <label>
                     Settlement account
-                    <select
-                      required
-                      value={bank}
-                      onChange={e => setBank(e.target.value)}
-                    >
-                      <option value="">Select bank account</option>
-                      {banks?.banks.map(b => (
-                        <option key={b.id} value={b.id}>
-                          {b.bankName} {b.iban}
-                        </option>
-                      ))}
-                    </select>
+                    {reading && !banks ? (
+                      <span className="wk-bank-loading">
+                        <LoadingText
+                          label="Loading settlement accounts"
+                          sample="Select bank account"
+                        />
+                      </span>
+                    ) : (
+                      <select
+                        required
+                        value={bank}
+                        onChange={e => setBank(e.target.value)}
+                      >
+                        <option value="">Select bank account</option>
+                        {banks?.banks.map(b => (
+                          <option key={b.id} value={b.id}>
+                            {b.bankName} {b.iban}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </label>
                 )}
                 {page === 'Send' && (
@@ -1235,13 +1452,12 @@ export function WalletPanel({
                       {!chatId && (
                         <button
                           type="button"
-                          onClick={() =>
-                            void run(async w => {
-                              setContacts(await w.contacts());
-                              setContactQuery('');
-                              setContactSheet(true);
-                            })
-                          }
+                          onClick={() => {
+                            setContacts([]);
+                            setContactQuery('');
+                            setContactSheet(true);
+                            loadContacts();
+                          }}
                         >
                           Contacts
                         </button>
@@ -1276,7 +1492,10 @@ export function WalletPanel({
                     {contactSheet && (
                       <WalletSheet
                         title="Select contact"
-                        close={() => setContactSheet(false)}
+                        close={() => {
+                          cancelRead();
+                          setContactSheet(false);
+                        }}
                       >
                         {contacts.length > 0 && (
                           <WalletTextField
@@ -1285,7 +1504,30 @@ export function WalletPanel({
                             onValueChange={setContactQuery}
                           />
                         )}
-                        {filteredContacts.length ? (
+                        {work === 'contacts' ? (
+                          [0, 1, 2].map(i => (
+                            <div className="wk-sheet-loading" key={i}>
+                              <LoadingText
+                                label={
+                                  i === 0
+                                    ? 'Loading wallet contacts'
+                                    : undefined
+                                }
+                                sample="Contact name"
+                              />
+                            </div>
+                          ))
+                        ) : failedWork === 'contacts' && error ? (
+                          <>
+                            <p role="alert">{error}</p>
+                            <button
+                              type="button"
+                              onClick={() => loadContacts()}
+                            >
+                              Try again
+                            </button>
+                          </>
+                        ) : filteredContacts.length ? (
                           filteredContacts.map(c => (
                             <button
                               type="button"
@@ -1310,23 +1552,51 @@ export function WalletPanel({
                     )}
                   </div>
                 )}
-                {page === 'Exchange' && (
+                {page === 'Exchange' && !reading && !pairs.length && !error && (
+                  <p>No currencies are available to exchange.</p>
+                )}
+                {page === 'Exchange' && (reading || pairs.length > 0) && (
                   <div className="wk-exchange">
                     <div className="wk-card">
                       <b>You pay</b>
                       <button
                         type="button"
                         className="wk-currency-chip"
+                        disabled={waitingForPairs}
                         onClick={() => showPicker('from')}
                       >
-                        <Coin code={selected} />
-                        {current?.name} · {selected}
+                        {waitingForPairs ? (
+                          <>
+                            <span className="wk-loading-coin" />
+                            <LoadingText
+                              label="Loading currencies to pay with"
+                              sample="Euro · EUR"
+                            />
+                          </>
+                        ) : (
+                          <>
+                            <Coin code={selected} />
+                            {current?.name} · {selected}
+                          </>
+                        )}
                         <WalletIcon name="down" />
                       </button>
                       {amountInput}
                       <small>
-                        Available: {display(balance?.balance)} {selected}
+                        Available:{' '}
+                        {waitingForPairs ? (
+                          <LoadingText sample="000.00 EUR" />
+                        ) : (
+                          <>
+                            {display(balance?.balance)} {selected}
+                          </>
+                        )}
                       </small>
+                      {insufficient && (
+                        <p role="alert">
+                          Amount exceeds your available balance.
+                        </p>
+                      )}
                     </div>
                     <button
                       className="wk-swap"
@@ -1350,8 +1620,21 @@ export function WalletPanel({
                         type="button"
                         onClick={() => showPicker('to')}
                       >
-                        <Coin code={target} />
-                        {assets.find(a => a.code === target)?.name} · {target}
+                        {waitingForPairs ? (
+                          <>
+                            <span className="wk-loading-coin" />
+                            <LoadingText
+                              label="Loading currencies to receive"
+                              sample="Bitcoin · BTC"
+                            />
+                          </>
+                        ) : (
+                          <>
+                            <Coin code={target} />
+                            {assets.find(a => a.code === target)?.name} ·{' '}
+                            {target}
+                          </>
+                        )}
                         <WalletIcon name="down" />
                       </button>
                       {price?.exchange ? (
@@ -1367,12 +1650,32 @@ export function WalletPanel({
                             {price.exchange.feeCurrency}
                           </small>
                         </>
+                      ) : waitingForExchange ? (
+                        <>
+                          <strong>
+                            <LoadingText
+                              label="Calculating receive amount"
+                              sample="0.00000000"
+                            />
+                          </strong>
+                          <small>
+                            <LoadingText
+                              label="Loading exchange rate"
+                              sample={
+                                '1 ' + selected + ' ≈ 000.000000 ' + target
+                              }
+                            />
+                          </small>
+                          <small>
+                            <LoadingText
+                              label="Loading processing fee"
+                              sample={'Processing fee: 0.00 ' + target}
+                            />
+                          </small>
+                        </>
                       ) : (
                         <small role="status">
-                          {price?.error ??
-                            (validAmount
-                              ? 'Calculating estimate…'
-                              : 'Estimated amount')}
+                          {price?.error ?? 'Estimated amount'}
                         </small>
                       )}
                       {price?.error && (
@@ -1444,25 +1747,46 @@ export function WalletPanel({
                       <div className="wk-card-line">
                         <span>Network fee</span>
                         <b>
-                          {price?.withdraw
-                            ? price.withdraw.networkFee + ' ' + selected
-                            : '—'}
+                          {waitingForFees ? (
+                            <LoadingText
+                              label="Calculating network fee"
+                              sample={'0.000000 ' + selected}
+                            />
+                          ) : price?.withdraw ? (
+                            price.withdraw.networkFee + ' ' + selected
+                          ) : (
+                            '—'
+                          )}
                         </b>
                       </div>
                       <div className="wk-card-line">
                         <span>Processing fee</span>
                         <b>
-                          {price?.withdraw
-                            ? price.withdraw.fee + ' ' + selected
-                            : '—'}
+                          {waitingForFees ? (
+                            <LoadingText
+                              label="Calculating processing fee"
+                              sample={'0.000000 ' + selected}
+                            />
+                          ) : price?.withdraw ? (
+                            price.withdraw.fee + ' ' + selected
+                          ) : (
+                            '—'
+                          )}
                         </b>
                       </div>
                       <div className="wk-card-line">
                         <span>Total</span>
                         <b>
-                          {price?.withdraw
-                            ? price.withdraw.total + ' ' + selected
-                            : '—'}
+                          {waitingForFees ? (
+                            <LoadingText
+                              label="Calculating total"
+                              sample={'0.000000 ' + selected}
+                            />
+                          ) : price?.withdraw ? (
+                            price.withdraw.total + ' ' + selected
+                          ) : (
+                            '—'
+                          )}
                         </b>
                       </div>
                       {price?.error && (
@@ -1491,18 +1815,23 @@ export function WalletPanel({
                         onValueChange={setComment}
                       />
                     </div>
-                    {terms && (
+                    {(terms || reading) && (
                       <label className="wk-terms">
                         <input
                           type="checkbox"
+                          disabled={!terms}
                           required
                           checked={agree}
                           onChange={e => setAgree(e.target.checked)}
                         />
                         I accept the{' '}
-                        <a href={terms} target="_blank" rel="noreferrer">
-                          withdrawal terms
-                        </a>
+                        {terms ? (
+                          <a href={terms} target="_blank" rel="noreferrer">
+                            withdrawal terms
+                          </a>
+                        ) : (
+                          <span>withdrawal terms</span>
+                        )}
                       </label>
                     )}
                   </>
@@ -1525,6 +1854,7 @@ export function WalletPanel({
                     <button
                       className="primary"
                       disabled={
+                        busy ||
                         Boolean(view.outcome) ||
                         !selected ||
                         !validAmount ||
@@ -1598,7 +1928,7 @@ export function WalletPanel({
               </form>
             )}
             {review && (
-              <div className="wk-form" data-page={page}>
+              <div className="wk-form">
                 <WalletReview
                   review={review}
                   action={page as WalletAction}
@@ -1614,7 +1944,7 @@ export function WalletPanel({
                         void run(async w => {
                           await w.requestCode(review);
                           setNote('Verification code requested.');
-                        })
+                        }, 'code')
                       }
                     >
                       Request verification code
@@ -1650,7 +1980,7 @@ export function WalletPanel({
                         } finally {
                           setReview(undefined);
                         }
-                      })
+                      }, 'submit')
                     }
                   >
                     {review.confirm}

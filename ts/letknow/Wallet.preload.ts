@@ -162,11 +162,19 @@ export async function withWallet<T>(
     held = false;
   }
 }
+const decimalAmount = /^\d{1,40}(\.\d{1,18})?$/;
 function scaled(value: string) {
-  if (!/^\d{1,40}(\.\d{1,18})?$/.test(value))
-    throw Error('Invalid monetary amount.');
+  if (!decimalAmount.test(value)) throw Error('Invalid monetary amount.');
   const [whole, frac = ''] = value.split('.');
   return BigInt(whole + frac.padEnd(18, '0'));
+}
+export function exceedsWalletBalance(amount: string, balance?: string) {
+  return (
+    balance !== undefined &&
+    decimalAmount.test(balance) &&
+    decimalAmount.test(amount) &&
+    scaled(amount) > scaled(balance)
+  );
 }
 function withdrawalTotal(amount: string, fee: string, networkFee: string) {
   const digits = (scaled(amount) + scaled(fee) + scaled(networkFee))
