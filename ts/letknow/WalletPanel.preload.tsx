@@ -14,6 +14,7 @@ import {
   WalletOverview,
   WalletReview,
   WalletSheet,
+  WalletTextField,
   Segments,
   amountText,
   walletActions as actions,
@@ -132,6 +133,7 @@ export function WalletPanel({
   const [signout, setSignout] = useState(false);
   const [days, setDays] = useState(30);
   const [periodHistory, setPeriodHistory] = useState<Activity[]>([]);
+  const [contactQuery, setContactQuery] = useState('');
   const [contactSheet, setContactSheet] = useState(false);
   const [originalUnits, setOriginalUnits] = useState<string>();
   const [retryEstimate, setRetryEstimate] = useState(0);
@@ -407,41 +409,52 @@ export function WalletPanel({
   const amountUnit = fiatInput ? report : selected;
   const amountInput = (
     <div className="wk-card wk-amount">
-      <div className="wk-card-line">
-        <label htmlFor={passwordId + '-amount'}>{amountLabel}</label>
-        {page !== 'Deposit' && balance && (
-          <div className="wk-percent">
-            {(page === 'Exchange' ? [100] : [25, 50, 75, 100]).map(v => (
-              <button
-                type="button"
-                key={v}
-                onClick={() => {
-                  setFiatInput(false);
-                  setOriginalUnits(undefined);
-                  setAmount(balanceShare(balance.balance, v));
-                }}
-              >
-                {v === 100 ? 'MAX' : v + '%'}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="wk-card-line">
-        <input
+      {page !== 'Exchange' && (
+        <div className="wk-card-line">
+          <label htmlFor={passwordId + '-amount'}>{amountLabel}</label>
+          {(page === 'Send' || page === 'Withdraw') && balance && (
+            <div className="wk-percent">
+              {[25, 50, 75, 100].map(v => (
+                <button
+                  type="button"
+                  key={v}
+                  onClick={() => {
+                    setFiatInput(false);
+                    setOriginalUnits(undefined);
+                    setAmount(balanceShare(balance.balance, v));
+                  }}
+                >
+                  {v === 100 ? 'MAX' : v + '%'}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="wk-card-line wk-amount-entry">
+        <WalletTextField
           id={passwordId + '-amount'}
+          label={amountLabel}
           inputMode="decimal"
           maxLength={40}
           required
-          placeholder="0.0"
+          hint={page === 'Send' || page === 'Exchange' ? '0' : '0.0'}
+          suffix={page === 'Exchange' ? undefined : amountUnit}
           value={amount}
-          onChange={e => {
-            setAmount(e.target.value);
+          onValueChange={v => {
+            setAmount(v);
             setOriginalUnits(undefined);
           }}
         />
-        <Coin code={amountUnit} />
-        <span>{amountUnit}</span>
+        {page === 'Exchange' && balance && (
+          <button
+            type="button"
+            className="wk-max"
+            onClick={() => setAmount(balanceShare(balance.balance, 100))}
+          >
+            Max
+          </button>
+        )}
         {(page === 'Withdraw' ||
           (page === 'Send' && selected !== report && reported && balance)) && (
           <button
@@ -635,6 +648,9 @@ export function WalletPanel({
   useEffect(() => {
     panel.current?.scrollTo({ top: 0, behavior: 'instant' });
   }, [page, review, view?.signedIn, view?.outcome]);
+  const filteredContacts = contacts.filter(c =>
+    c.name.toLocaleLowerCase().includes(contactQuery.trim().toLocaleLowerCase())
+  );
   const signedOut = view != null && !view.signedIn;
   return (
     <section
@@ -785,47 +801,39 @@ export function WalletPanel({
             <div className="wallet-credentials">
               {!view.challenge && <h2>Wallet account</h2>}
               {view.challenge ? (
-                <label>
-                  Authenticator code
-                  <input
-                    ref={codeInput}
-                    required
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    value={code}
-                    onChange={e =>
-                      setCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-                    }
-                    pattern="[0-9]{6}"
-                  />
-                </label>
+                <WalletTextField
+                  label="Authenticator code"
+                  value={code}
+                  onValueChange={v => setCode(v.replace(/\D/g, '').slice(0, 6))}
+                  ref={codeInput}
+                  required
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  pattern="[0-9]{6}"
+                />
               ) : (
                 <>
-                  <label>
-                    Email address
-                    <input
-                      type="email"
-                      autoComplete="username"
-                      autoCapitalize="none"
-                      spellCheck={false}
-                      required
-                      value={loginEmail}
-                      onChange={e => setLoginEmail(e.target.value)}
-                    />
-                  </label>
-                  <div className="wallet-auth-password">
-                    <label htmlFor={passwordId}>Password</label>
-                    <div>
-                      <input
-                        id={passwordId}
-                        type={showPassword ? 'text' : 'password'}
-                        autoComplete="current-password"
-                        required
-                        value={password}
-                        onChange={e => setPassword(e.target.value)}
-                      />
+                  <WalletTextField
+                    label="Email address"
+                    value={loginEmail}
+                    onValueChange={setLoginEmail}
+                    type="email"
+                    required
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                  />
+                  <WalletTextField
+                    label="Password"
+                    value={password}
+                    onValueChange={setPassword}
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    trailing={
                       <button
                         type="button"
+                        className="wk-password-toggle"
                         aria-label={
                           showPassword ? 'Hide password' : 'Show password'
                         }
@@ -833,8 +841,8 @@ export function WalletPanel({
                       >
                         {showPassword ? 'Hide' : 'Show'}
                       </button>
-                    </div>
-                  </div>
+                    }
+                  />
                 </>
               )}
               {!view.challenge && (
@@ -1103,6 +1111,7 @@ export function WalletPanel({
                 data-page={page}
                 onSubmit={e => {
                   e.preventDefault();
+                  if (contactSheet || picker) return;
                   void run(async w => {
                     if (page === 'Send')
                       setReview(
@@ -1229,6 +1238,7 @@ export function WalletPanel({
                           onClick={() =>
                             void run(async w => {
                               setContacts(await w.contacts());
+                              setContactQuery('');
                               setContactSheet(true);
                             })
                           }
@@ -1253,13 +1263,14 @@ export function WalletPanel({
                         )}
                       </div>
                     ) : (
-                      <input
+                      <WalletTextField
                         type="email"
                         required
-                        aria-label="Recipient email"
-                        placeholder="Enter recipient email"
+                        label="Recipient email"
+                        hint="Enter an email address"
                         value={email}
-                        onChange={e => setEmail(e.target.value)}
+                        onValueChange={setEmail}
+                        maxLength={255}
                       />
                     )}
                     {contactSheet && (
@@ -1267,8 +1278,15 @@ export function WalletPanel({
                         title="Select contact"
                         close={() => setContactSheet(false)}
                       >
-                        {contacts.length ? (
-                          contacts.map(c => (
+                        {contacts.length > 0 && (
+                          <WalletTextField
+                            label="Search contacts"
+                            value={contactQuery}
+                            onValueChange={setContactQuery}
+                          />
+                        )}
+                        {filteredContacts.length ? (
+                          filteredContacts.map(c => (
                             <button
                               type="button"
                               key={c.id}
@@ -1282,7 +1300,11 @@ export function WalletPanel({
                             </button>
                           ))
                         ) : (
-                          <p>No linked contacts available.</p>
+                          <p>
+                            {contacts.length
+                              ? 'No matching contacts.'
+                              : 'No linked contacts available.'}
+                          </p>
                         )}
                       </WalletSheet>
                     )}
@@ -1369,48 +1391,50 @@ export function WalletPanel({
                     {(['Address', 'Destination tag'] as const).map(
                       (field, index) => (
                         <div className="wk-card" key={field}>
-                          <div className="wk-card-line">
-                            <label htmlFor={passwordId + '-address' + index}>
-                              {field}
-                            </label>
-                            <label
-                              className="wk-scan"
-                              title={'Scan ' + field + ' from QR image'}
-                            >
-                              <img
-                                alt=""
-                                src="images/icons/v3/qr_code/qr_code.svg"
-                              />
-                              <input
-                                type="file"
-                                accept="image/*"
-                                aria-label={'Scan ' + field + ' from QR image'}
-                                onChange={e => {
-                                  const f = e.target.files?.[0];
-                                  if (f)
-                                    void scanImage(f)
-                                      .then(v =>
-                                        index === 0 ? setAddress(v) : setTag(v)
-                                      )
-                                      .catch(err => setError(err.message));
-                                }}
-                              />
-                            </label>
-                          </div>
-                          <input
+                          <label htmlFor={passwordId + '-address' + index}>
+                            {field}
+                          </label>
+                          <WalletTextField
                             id={passwordId + '-address' + index}
-                            required={index === 0}
-                            maxLength={255}
-                            placeholder={
+                            label={field}
+                            hint={
                               index === 0
                                 ? 'Enter or paste a wallet address'
-                                : 'Optional'
+                                : 'Enter a tag if required'
                             }
+                            multiline
+                            maxLength={255}
+                            required={index === 0}
                             value={index === 0 ? address : tag}
-                            onChange={e =>
-                              index === 0
-                                ? setAddress(e.target.value)
-                                : setTag(e.target.value)
+                            onValueChange={index === 0 ? setAddress : setTag}
+                            trailing={
+                              <label
+                                className="wk-scan"
+                                title={'Scan ' + field + ' from QR image'}
+                              >
+                                <img
+                                  alt=""
+                                  src="images/icons/v3/qr_code/qr_code.svg"
+                                />
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  aria-label={
+                                    'Scan ' + field + ' from QR image'
+                                  }
+                                  onChange={e => {
+                                    const f = e.target.files?.[0];
+                                    if (f)
+                                      void scanImage(f)
+                                        .then(v =>
+                                          index === 0
+                                            ? setAddress(v)
+                                            : setTag(v)
+                                        )
+                                        .catch(err => setError(err.message));
+                                  }}
+                                />
+                              </label>
                             }
                           />
                         </div>
@@ -1453,13 +1477,20 @@ export function WalletPanel({
                         </>
                       )}
                     </div>
-                    <label>
-                      Comment (optional)
-                      <input
+                    <div className="wk-card">
+                      <label htmlFor={passwordId + '-comment'}>
+                        Comments (optional)
+                      </label>
+                      <WalletTextField
+                        id={passwordId + '-comment'}
+                        multiline
+                        maxLength={255}
+                        label="Comments (optional)"
+                        hint="Add a comment"
                         value={comment}
-                        onChange={e => setComment(e.target.value)}
+                        onValueChange={setComment}
                       />
-                    </label>
+                    </div>
                     {terms && (
                       <label className="wk-terms">
                         <input
@@ -1588,20 +1619,20 @@ export function WalletPanel({
                     >
                       Request verification code
                     </button>
-                    <label>
-                      Verification code
-                      <input
-                        value={code}
-                        onChange={e => setCode(e.target.value)}
-                      />
-                    </label>
-                    <label>
-                      Additional OTP (if required)
-                      <input
-                        value={otp}
-                        onChange={e => setOtp(e.target.value)}
-                      />
-                    </label>
+                    <WalletTextField
+                      label="Verification code"
+                      value={code}
+                      onValueChange={setCode}
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                    />
+                    <WalletTextField
+                      label="Additional OTP (if required)"
+                      value={otp}
+                      onValueChange={setOtp}
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                    />
                   </>
                 )}
                 <div className="wk-footer">

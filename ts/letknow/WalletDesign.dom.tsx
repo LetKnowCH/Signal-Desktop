@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useId, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import type { Portfolio, Review } from './Wallet.preload.ts';
 
 export const walletActions = [
@@ -23,6 +23,78 @@ const icons = {
   back: 'symbol_chevron_left_16',
   down: 'symbol_chevron_down_24',
 };
+type WalletFieldProps = Pick<
+  ComponentProps<'input'>,
+  | 'id'
+  | 'type'
+  | 'required'
+  | 'autoComplete'
+  | 'autoCapitalize'
+  | 'spellCheck'
+  | 'inputMode'
+  | 'maxLength'
+  | 'pattern'
+  | 'ref'
+> & {
+  label: string;
+  hint?: string;
+  value: string;
+  onValueChange: (value: string) => void;
+  multiline?: boolean;
+  suffix?: string;
+  trailing?: ReactNode;
+};
+export function WalletTextField({
+  label,
+  hint,
+  value,
+  onValueChange,
+  multiline,
+  suffix,
+  trailing,
+  id,
+  ...input
+}: WalletFieldProps) {
+  const generated = useId();
+  const fieldId = id ?? generated;
+  const common = {
+    id: fieldId,
+    value,
+    placeholder: hint ?? ' ',
+    'aria-label': hint ? label : undefined,
+    'aria-describedby': suffix ? fieldId + '-unit' : undefined,
+    required: input.required,
+    maxLength: input.maxLength,
+  };
+  return (
+    <div
+      className="wk-field"
+      data-floating={!hint || undefined}
+      data-filled={Boolean(value) || undefined}
+    >
+      {multiline ? (
+        <textarea
+          rows={1}
+          {...common}
+          onChange={e => onValueChange(e.target.value)}
+        />
+      ) : (
+        <input
+          {...input}
+          {...common}
+          onChange={e => onValueChange(e.target.value)}
+        />
+      )}
+      {!hint && <label htmlFor={fieldId}>{label}</label>}
+      {suffix && (
+        <span className="wk-field-suffix" id={fieldId + '-unit'}>
+          {suffix}
+        </span>
+      )}
+      {trailing}
+    </div>
+  );
+}
 export function WalletIcon({ name }: { name: keyof typeof icons }) {
   return (
     <span

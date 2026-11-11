@@ -192,36 +192,6 @@
     color: #f6eaf9;
     line-height: 1.45;
   }
-  label,
-  .wallet-auth-password {
-    font-weight: 500;
-    font-size: 14px;
-    display: grid;
-    gap: 6px;
-  }
-  input {
-    width: 100%;
-    min-width: 0;
-    height: 42px;
-    background: var(--axo-color-surface-primary);
-    border-color: var(--axo-color-border-focused-outer);
-    font-size: 16px;
-    font-weight: 400;
-  }
-  .wallet-auth-password > div {
-    position: relative;
-  }
-  .wallet-auth-password input {
-    padding-inline-end: 62px;
-  }
-  .wallet-auth-password button {
-    position: absolute;
-    inset-inline-end: 3px;
-    inset-block: 3px;
-    border: 0;
-    color: var(--axo-color-label-primary);
-  }
-  .wallet-auth-password button:hover,
   .wallet-auth-back:hover {
     background: var(--axo-color-fill-primary);
   }
@@ -580,12 +550,11 @@
       color: var(--wk-accent);
       font-size: 14px;
     }
-    input,
     select {
       width: 100%;
       min-width: 0;
       border: 0;
-      border-bottom: 1px solid var(--wk-line);
+
       border-radius: 0;
       color: var(--wk-ink);
       background: transparent;
@@ -701,25 +670,19 @@
   .wk-bank-field b {
     color: var(--wk-accent);
   }
-  .wk-card-line > input {
-    flex: 1;
-    min-width: 45px;
-  }
   .wk-card-line select {
     width: auto;
     padding: 4px;
     font-size: 13px;
   }
-  .wk-amount .wk-card-line:nth-child(2) {
+  .wk-amount-entry {
     flex-wrap: nowrap;
   }
-  .wk-amount .wk-card-line:nth-child(2) input {
-    font-size: 24px;
-    font-weight: 600;
+  .wk-amount-entry > .wk-field {
+    flex: 1;
   }
-  .wk-amount .wk-coin {
-    width: 24px;
-    height: 24px;
+  .wk-max {
+    color: var(--wk-accent);
   }
   .wk-percent {
     display: flex;
@@ -1060,6 +1023,126 @@
     .wk-coin {
       width: 16px;
       height: 16px;
+    }
+  }
+}
+
+.letknow-wallet {
+  --wk-field-idle: light-dark(#f0eaf4, #403349);
+  --wk-field-focus: light-dark(#e8dcf0, #4b3859);
+  --wk-field-ring: light-dark(#702fab, #dfb7f8);
+  .wk-field {
+    display: flex;
+    align-items: center;
+    position: relative;
+    width: 100%;
+    min-width: 0;
+    min-height: 56px;
+    border-radius: 12px;
+    background: var(--wk-field-idle);
+    color: var(--wk-ink);
+  }
+  .wk-field:focus-within {
+    background: var(--wk-field-focus);
+    box-shadow: inset 0 0 0 2px var(--wk-field-ring);
+  }
+  .wk-field:has(> :disabled) {
+    opacity: 0.55;
+  }
+  .wk-field > :is(input, textarea) {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    min-height: 56px;
+    padding: 16px;
+    margin: 0;
+    box-sizing: border-box;
+    border: none;
+    border-radius: inherit;
+    background: transparent;
+    font: inherit;
+    font-size: 16px;
+    font-weight: 400;
+    line-height: 24px;
+    color: inherit;
+    caret-color: light-dark(#202026, white);
+    &::placeholder {
+      color: var(--wk-muted);
+      opacity: 1;
+    }
+  }
+  .wk-field > textarea {
+    field-sizing: content;
+    resize: none;
+    max-height: 128px;
+  }
+  .wk-field > input[inputmode='decimal'] {
+    font-size: 22px;
+    line-height: 28px;
+    padding-block: 14px;
+  }
+  .wk-field-suffix {
+    padding-inline-end: 16px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--wk-muted);
+  }
+  .wk-field[data-floating] > input {
+    padding-block: 24px 8px;
+  }
+  .wk-field[data-floating] > label {
+    position: absolute;
+    inset-inline-start: 16px;
+    inset-block-start: 16px;
+    font-size: 16px;
+    font-weight: 400;
+    line-height: 24px;
+    color: var(--wk-muted);
+    cursor: text;
+  }
+  .wk-field[data-floating]:is(
+      :focus-within,
+      [data-filled],
+      :has(input:autofill)
+    )
+    > label {
+    inset-block-start: 6px;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .wk-field[data-floating]:focus-within > label {
+    color: var(--wk-accent);
+  }
+  button.wk-password-toggle {
+    align-self: stretch;
+    margin: 4px;
+    border: 0;
+    color: var(--wk-accent);
+  }
+  .wk-field .wk-scan {
+    flex: none;
+    margin-inline-end: 6px;
+    background: transparent;
+  }
+  .wk-field .wk-scan input {
+    padding: 0;
+    border: 0;
+  }
+  .wk-sheet .wk-field {
+    margin-block: 10px;
+  }
+  &.wallet-sign-in,
+  &.wallet-android {
+    .wk-field > :is(input, textarea):focus-visible {
+      outline: none;
+    }
+  }
+  @media (forced-colors: active) {
+    .wk-field {
+      outline: 1px solid CanvasText;
+    }
+    .wk-field:focus-within {
+      outline: 2px solid Highlight;
     }
   }
 }
