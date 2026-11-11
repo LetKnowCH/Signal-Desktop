@@ -1598,7 +1598,7 @@ export function WalletPanel({
               </form>
             )}
             {review && (
-              <div className="wk-form">
+              <div className="wk-form" data-page={page}>
                 <WalletReview
                   review={review}
                   action={page as WalletAction}

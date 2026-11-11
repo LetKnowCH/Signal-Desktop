@@ -883,6 +883,9 @@
       color: white;
     }
   }
+  .wk-form[data-page='Send'] > .wk-footer {
+    border-top: 0;
+  }
   .wk-sheet {
     position: fixed;
     inset: 0;
