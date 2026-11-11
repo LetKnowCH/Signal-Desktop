@@ -23,7 +23,7 @@ function resolveLibsignalNet(
 ): Net.Net {
   const userAgent = getUserAgent(version);
   log.info(`libsignal net url: ${url}`);
-  if (isStagingServer(url)) {
+  if (url === 'https://chat.stage.letknow.info' || isStagingServer(url)) {
     log.info('libsignal net environment resolved to staging');
     return new Net.Net({
       env: Net.Environment.Staging,

@@ -67,6 +67,17 @@ if (getEnvironment() !== Environment.PackagedApp) {
   });
 }
 
+if (config.get('serverUrl') === 'https://chat.stage.letknow.info') {
+  const native = require(
+    `@signalapp/libsignal-client/prebuilds/${process.platform}-${process.arch}/@signalapp+libsignal-client.node`
+  );
+  if (native.LetKnow_StagingChatHost?.() !== 'chat.stage.letknow.info') {
+    throw new Error(
+      'Build the LetKnow native module with scripts/letknow/build-native.sh'
+    );
+  }
+}
+
 // Log resulting env vars in use by config
 [
   'NODE_ENV',

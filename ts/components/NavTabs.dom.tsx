@@ -184,6 +184,7 @@ export type NavTabsProps = Readonly<{
   navTabsCollapsed: boolean;
   onChangeLocation: (location: Location) => void;
   onToggleNavTabsCollapse: (collapsed: boolean) => void;
+  renderWalletTab?: () => ReactNode;
   renderCallsTab: () => ReactNode;
   renderChatsTab: () => ReactNode;
   renderStoriesTab: () => ReactNode;
@@ -203,6 +204,7 @@ export function NavTabs({
   navTabsCollapsed,
   onChangeLocation,
   onToggleNavTabsCollapse,
+  renderWalletTab,
   renderCallsTab,
   renderChatsTab,
   renderStoriesTab,
@@ -270,6 +272,16 @@ export function NavTabs({
               unreadCountBadgeType
             )}
           />
+          {renderWalletTab && (
+            <NavTabsItem
+              i18n={i18n}
+              id={NavTab.Wallet}
+              label="Wallet"
+              iconClassName="NavTabs__ItemIcon--Wallet"
+              navTabClassName="NavTabs__Item--Wallet"
+              unreadCount={0}
+            />
+          )}
           <NavTabsItem
             i18n={i18n}
             id={NavTab.Calls}
@@ -300,6 +312,11 @@ export function NavTabs({
           />
         </TabList>
       </nav>
+      {renderWalletTab && (
+        <TabPanel id={NavTab.Wallet} className="NavTabs__TabPanel">
+          {renderWalletTab}
+        </TabPanel>
+      )}
       <TabPanel id={NavTab.Chats} className="NavTabs__TabPanel">
         {renderChatsTab}
       </TabPanel>

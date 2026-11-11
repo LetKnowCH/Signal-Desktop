@@ -1654,12 +1654,21 @@ export default class MessageReceiver
       );
     }
 
-    if (
-      !certificate.validateWithTrustRoots(
-        this.#serverTrustRoots,
-        serverTimestamp
-      )
-    ) {
+    const signer = certificate.serverCertificate();
+    const valid =
+      window.SignalContext.config.serverUrl ===
+      'https://chat.stage.letknow.info'
+        ? Buffer.from(signer.serialize()).toString('base64') ===
+            'CiUIARIhBTSwQCGErVuOT0nQeEXQOVeVaX/sOlqnZxlpVWJXuOd9EkBOnkmFguCfStqvBHRXIa9gyWnkfZjPKXXlEcj6tlH+J68u/fpW78VL1OrDFWnSjscycnJAzKj3M8TWLHsCfYIJ' &&
+          certificate.expiration() >= serverTimestamp &&
+          signer
+            .key()
+            .verify(certificate.certificate(), certificate.signature())
+        : certificate.validateWithTrustRoots(
+            this.#serverTrustRoots,
+            serverTimestamp
+          );
+    if (!valid) {
       throw new Error(`${logId}: Sealed sender certificate validation failed`);
     }
 

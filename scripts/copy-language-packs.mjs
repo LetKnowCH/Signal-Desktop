@@ -64,6 +64,10 @@ export async function afterPack({ appOutDir, packager, electronPlatformName }) {
     return;
   }
 
+  // electron-builder can omit the empty macOS locale marker directories.
+  if (electronPlatformName === 'darwin' || electronPlatformName === 'mas') {
+    await fse.ensureDir(path.join(localesPath, defaultLocale));
+  }
   const electronLocales = new Set(await fse.readdir(localesPath));
 
   await pMap(Array.from(localeMap.entries()), async ([srcLocale, dstLocale]) => {

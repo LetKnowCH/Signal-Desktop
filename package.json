@@ -1,10 +1,10 @@
 {
   "$schema": "./package.schema.json",
   "private": true,
-  "name": "signal-desktop",
-  "productName": "Signal",
+  "name": "letknow-desktop-staging",
+  "productName": "LetKnow Desktop Staging",
   "description": "Private messaging from your desktop",
-  "desktopName": "signal.desktop",
+  "desktopName": "letknow-staging.desktop",
   "repository": "https://github.com/signalapp/Signal-Desktop.git",
   "version": "8.34.0",
   "license": "AGPL-3.0-only",
@@ -362,7 +362,7 @@
     }
   },
   "build": {
-    "appId": "org.whispersystems.signal-desktop",
+    "appId": "info.letknow.desktop.staging",
     "nativeRebuilder": "parallel",
     "mac": {
       "artifactName": "${name}-mac-${arch}-${version}.${ext}",
@@ -501,11 +501,11 @@
       }
     },
     "linux": {
-      "executableName": "signal-desktop",
+      "executableName": "letknow-desktop-staging",
       "category": "Network;InstantMessaging;Chat",
       "desktop": {
         "entry": {
-          "StartupWMClass": "signal"
+          "StartupWMClass": "letknow desktop staging"
         }
       },
       "artifactName": "${name}_${version}_${arch}.${ext}",
@@ -552,13 +552,6 @@
         "libgtk-3-0",
         "libgbm1",
         "libx11-xcb1"
-      ]
-    },
-    "protocols": {
-      "name": "sgnl-url-scheme",
-      "schemes": [
-        "sgnl",
-        "signalcaptcha"
       ]
     },
     "artifactBuildCompleted": "scripts/artifact-build-completed.mjs",

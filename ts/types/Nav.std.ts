@@ -59,6 +59,7 @@ export type SettingsLocation = ReadonlyDeep<
 
 export enum NavTab {
   Chats = 'Chats',
+  Wallet = 'Wallet',
   Calls = 'Calls',
   Stories = 'Stories',
   Settings = 'Settings',

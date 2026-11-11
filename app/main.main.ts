@@ -2757,23 +2757,13 @@ app.on(
   }
 );
 
-if (!app.isDefaultProtocolClient('sgnl')) {
-  log.info('setting signal as the default app for the sgnl url scheme');
-  app.setAsDefaultProtocolClient('sgnl');
-} else {
-  log.info(
-    'signal is already registered as the default app for the sgnl url scheme.'
-  );
-}
-if (!app.isDefaultProtocolClient('signalcaptcha')) {
-  log.info(
-    'setting signal as the default app for the signalcaptcha url scheme'
-  );
-  app.setAsDefaultProtocolClient('signalcaptcha');
-} else {
-  log.info(
-    'signal is already registered as the default app for the sgnl url scheme.'
-  );
+async function resolveSystemProxy(url: string): Promise<string | undefined> {
+  const rules = await session.defaultSession.resolveProxy(url);
+  const first = rules.split(';')[0]?.trim();
+  const match = first && /^(PROXY|HTTPS) ([^\s/]+)$/i.exec(first);
+  return match
+    ? (match[1]?.toUpperCase() === 'HTTPS' ? 'https://' : 'http://') + match[2]
+    : undefined;
 }
 
 ipc.on('set-badge-count', (_event: Electron.Event, badgeCount: number) => {
@@ -2984,7 +2974,15 @@ ipc.on('get-config', async event => {
     osRelease: os.release(),
     osVersion: os.version(),
     appInstance: process.env.NODE_APP_INSTANCE || undefined,
-    proxyUrl: process.env.HTTPS_PROXY || process.env.https_proxy || undefined,
+    walletProxy:
+      process.env.LETKNOW_PAYMENT_PROXY ||
+      (await resolveSystemProxy('https://monolith.letknow.com/mobile/')),
+    proxyUrl:
+      process.env.HTTPS_PROXY ||
+      process.env.https_proxy ||
+      (config.get('serverUrl') === 'https://chat.stage.letknow.info'
+        ? await resolveSystemProxy(config.get<string>('serverUrl'))
+        : undefined),
     contentProxyUrl: config.get<string>('contentProxyUrl'),
     sfuUrl: config.get('sfuUrl'),
     reducedMotionSetting: animationSettings.prefersReducedMotion,

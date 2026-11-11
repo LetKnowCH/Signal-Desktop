@@ -252,6 +252,7 @@ export class Provisioner {
     log.info(`stopping, reason=${reason}`);
     this.#isRunning = false;
 
+    this.#sockets.length = 0;
     this.#abortController?.abort();
     this.#abortController = undefined;
   }
@@ -375,6 +376,7 @@ export class Provisioner {
           ack.send(200);
         },
         onReceivedEnvelope: (body, ack) => {
+          if (signal.aborted) return;
           if (state !== SocketState.WaitingForEnvelope) {
             log.error('onReceivedEnvelope: duplicate envelope or not ready');
             drop(connection.disconnect());
@@ -404,6 +406,7 @@ export class Provisioner {
     );
 
     if (signal.aborted) {
+      drop(connection.disconnect());
       throw new Error('aborted');
     }
 

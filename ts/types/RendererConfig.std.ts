@@ -52,6 +52,7 @@ export const rendererConfigSchema = z.object({
   localeOverride: z.string().nullable(),
   name: configRequiredStringSchema,
   nodeVersion: configRequiredStringSchema,
+  walletProxy: configOptionalStringSchema,
   proxyUrl: configOptionalStringSchema,
   reducedMotionSetting: z.boolean(),
   registrationChallengeUrl: configRequiredStringSchema,

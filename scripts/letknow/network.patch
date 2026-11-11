@@ -1,0 +1,1106 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index d981390..5860cca 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -324,6 +324,7 @@ dependencies = [
+  "boring",
+  "chacha20poly1305 0.11.0",
+  "chrono",
++ "ciborium",
+  "const-str",
+  "displaydoc",
+  "hex",
+@@ -340,6 +341,7 @@ dependencies = [
+  "snow",
+  "static_assertions",
+  "strum",
++ "subtle",
+  "thiserror 2.0.18",
+  "uuid",
+  "x25519-dalek",
+diff --git a/rust/attest/Cargo.toml b/rust/attest/Cargo.toml
+index 63e5856..a73b884 100644
+--- a/rust/attest/Cargo.toml
++++ b/rust/attest/Cargo.toml
+@@ -16,6 +16,8 @@ workspace = true
+ 
+ [features]
+ test-util = []
++nitro-recovery = ["nitro"]
++nitro = ["dep:ciborium","dep:subtle"]
+ 
+ [dependencies]
+ libsignal-core = { workspace = true }
+@@ -26,6 +28,8 @@ blake2 = { workspace = true }
+ boring-signal = { workspace = true }
+ chacha20poly1305 = { workspace = true }
+ chrono = { workspace = true, features = ["serde"] }
++ciborium = { version = "0.2.2", optional = true }
++subtle = { workspace = true, optional = true }
+ const-str = { workspace = true }
+ displaydoc = { workspace = true }
+ hex = { workspace = true, features = ["serde"] }
+diff --git a/rust/attest/src/cds2.rs b/rust/attest/src/cds2.rs
+index 852865d..c648d3b 100644
+--- a/rust/attest/src/cds2.rs
++++ b/rust/attest/src/cds2.rs
+@@ -53,6 +53,33 @@ pub fn extract_metrics(attestation_msg: &[u8]) -> Result<HashMap<String, i64>> {
+     )?)
+ }
+ 
++/// Starts an experimental CDSI Nitro session using a caller-owned measurement policy.
++/// The caller must generate a fresh challenge and send it before receiving evidence.
++/// Never construct `expected` from measurements supplied by the remote endpoint.
++#[cfg(feature = "nitro")]
++pub fn new_nitro_handshake(
++    expected: &crate::nitro::ExpectedPcrs,
++    challenge: &[u8; 32],
++    attestation_msg: &[u8],
++    current_time: std::time::SystemTime,
++) -> Result<Handshake> {
++    use crate::enclave::{Claims, Error};
++    let invalid = |reason: &str| Error::AttestationDataError {
++        reason: reason.into(),
++    };
++    if attestation_msg.len() > crate::nitro::MAX_DOCUMENT_SIZE + 64 {
++        return Err(invalid("Nitro handshake exceeds size limit"));
++    }
++    let start = cds2::ClientHandshakeStart::decode(attestation_msg)?;
++    if !start.pubkey.is_empty() || !start.endorsement.is_empty() {
++        return Err(invalid("unexpected fields in Nitro handshake"));
++    }
++    let public_key = crate::nitro::verify(&start.evidence, expected, challenge, current_time)
++        .map_err(|e| invalid(&e.to_string()))?;
++    let claims = Claims::from_custom_claims(HashMap::from([("pk".into(), public_key.to_vec())]))?;
++    Ok(Handshake::with_claims(claims, HandshakeType::PostQuantum)?.skip_raft_validation())
++}
++
+ #[cfg(test)]
+ mod test {
+     use std::time::{Duration, SystemTime};
+diff --git a/rust/attest/src/lib.rs b/rust/attest/src/lib.rs
+index 8ffe82c..829867c 100644
+--- a/rust/attest/src/lib.rs
++++ b/rust/attest/src/lib.rs
+@@ -15,6 +15,8 @@ pub mod constants;
+ pub mod dcap;
+ pub mod enclave;
+ pub mod hsm_enclave;
++#[cfg(feature = "nitro")]
++pub mod nitro;
+ pub mod sgx_session;
+ pub mod snow_resolver;
+ pub mod svr2;
+diff --git a/rust/bridge/node/src/lib.rs b/rust/bridge/node/src/lib.rs
+index 01e9a35..6548109 100644
+--- a/rust/bridge/node/src/lib.rs
++++ b/rust/bridge/node/src/lib.rs
+@@ -196,3 +196,8 @@ fn uuid_new_v4() -> Uuid {
+         .expect("system RNG should always be available");
+     uuid::Builder::from_random_bytes(bytes).into_uuid()
+ }
++
++#[bridge_fn(ffi = false, jni = false)]
++fn LetKnow_StagingChatHost() -> String {
++    "chat.stage.letknow.info".to_owned()
++}
+diff --git a/rust/net/Cargo.toml b/rust/net/Cargo.toml
+index f8f550c..34cc01d 100644
+--- a/rust/net/Cargo.toml
++++ b/rust/net/Cargo.toml
+@@ -16,7 +16,7 @@ workspace = true
+ [dependencies]
+ libsignal-net-infra = { path = "infra" }
+ 
+-attest = { workspace = true }
++attest = { workspace = true, features = ["nitro"] }
+ libsignal-account-keys = { workspace = true }
+ libsignal-core = { workspace = true }
+ libsignal-keytrans = { workspace = true }
+diff --git a/rust/net/infra/src/ws/attested.rs b/rust/net/infra/src/ws/attested.rs
+index 941ae7d..18bb298 100644
+--- a/rust/net/infra/src/ws/attested.rs
++++ b/rust/net/infra/src/ws/attested.rs
+@@ -74,8 +74,23 @@ impl AttestedConnection {
+     where
+         WS: WebSocketStreamLike + Send + 'static,
+     {
+-        let mut ws_client = WsClient::new(ws, ws_config, log_tag);
++        Self::connect_with_challenge(ws, ws_config, log_tag, None, new_handshake).await
++    }
+ 
++    pub async fn connect_with_challenge<WS>(
++        ws: WS,
++        ws_config: crate::ws::Config,
++        log_tag: Arc<str>,
++        challenge: Option<[u8; 32]>,
++        new_handshake: impl FnOnce(&[u8]) -> attest::enclave::Result<attest::enclave::Handshake>,
++    ) -> Result<Self, AttestedConnectionError>
++    where
++        WS: WebSocketStreamLike + Send + 'static,
++    {
++        let mut ws_client = WsClient::new(ws, ws_config, log_tag);
++        if let Some(challenge) = challenge {
++            ws_client.write(challenge.to_vec()).await?;
++        }
+         let client_connection = authenticate(&mut ws_client, new_handshake).await?;
+ 
+         Ok(Self {
+diff --git a/rust/net/src/connect_state.rs b/rust/net/src/connect_state.rs
+index 7c21fff..916ef7c 100644
+--- a/rust/net/src/connect_state.rs
++++ b/rust/net/src/connect_state.rs
+@@ -467,6 +467,19 @@ impl<TC> ConnectionResources<'_, TC> {
+                 }) => error.into(),
+             })?;
+ 
++        if params.mr_enclave.as_ref() == b"letknow-nitro-cdsi" {
++            use rand_core::RngCore;
++            let mut challenge = [0u8; 32];
++            UnwrapErr(OsRng).fill_bytes(&mut challenge);
++            let pcrs = attest::nitro::ExpectedPcrs([[240,237,84,79,118,199,157,173,159,115,46,172,209,250,141,86,56,1,196,224,100,123,36,108,17,207,7,197,3,38,7,135,8,157,37,250,198,189,225,44,84,140,127,54,169,115,151,235],
++[75,77,91,54,97,179,239,193,41,32,144,12,128,225,38,228,206,120,60,82,45,230,192,42,42,91,247,175,58,43,147,39,184,103,118,241,136,228,190,28,28,64,74,18,157,189,164,147],
++[124,65,228,224,75,187,209,105,41,27,224,12,192,78,197,94,28,100,182,230,123,9,225,6,159,254,67,156,35,31,121,118,216,58,38,230,19,98,72,19,128,245,205,232,17,11,132,18]]);
++            let connection = AttestedConnection::connect_with_challenge(ws, ws_config, log_tag, Some(challenge), |message| {
++                attest::cds2::new_nitro_handshake(&pcrs, &challenge, message, std::time::SystemTime::now())
++            }).await?;
++            return Ok((connection, route_info));
++        }
++
+         let connection =
+             AttestedConnection::connect(ws, ws_config, log_tag, move |attestation_message| {
+                 E::new_handshake(params, attestation_message)
+diff --git a/rust/net/src/enclave.rs b/rust/net/src/enclave.rs
+index 47dd65f..3b1b577 100644
+--- a/rust/net/src/enclave.rs
++++ b/rust/net/src/enclave.rs
+@@ -57,6 +57,9 @@ pub enum SvrSgx {}
+ impl EnclaveKind for Cdsi {
+     type RaftConfigType = ();
+     fn url_path(enclave: &[u8]) -> PathAndQuery {
++        if enclave == b"letknow-nitro-cdsi" {
++            return PathAndQuery::from_static("/v1/nitro/discovery");
++        }
+         PathAndQuery::try_from(format!("/v1/{}/discovery", hex::encode(enclave)))
+             .expect("valid path")
+     }
+diff --git a/rust/net/src/env.rs b/rust/net/src/env.rs
+index d61cee6..fd7f9da 100644
+--- a/rust/net/src/env.rs
++++ b/rust/net/src/env.rs
+@@ -64,26 +64,17 @@ const DOMAIN_CONFIG_CHAT: DomainConfig = DomainConfig {
+ };
+ 
+ const DOMAIN_CONFIG_CHAT_STAGING: DomainConfig = DomainConfig {
+-    ip_v4: &[
+-        ip_addr!(v4, "99.83.186.178"),
+-        ip_addr!(v4, "166.117.39.117"),
+-    ],
+-    ip_v6: &[
+-        ip_addr!(v6, "2600:9000:a61f:527c:a456:24e3:e151:80d"),
+-        ip_addr!(v6, "2600:9000:a507:ab6d:8674:deea:e137:6b31"),
+-    ],
++    ip_v4: &[],
++    ip_v6: &[],
+     connect: ConnectionConfig {
+         service: ServiceName("chat"),
+-        hostname: "grpc.chat.staging.signal.org",
++        hostname: "chat.stage.letknow.info",
+         port: DEFAULT_HTTPS_PORT,
+-        cert: SIGNAL_ROOT_CERTIFICATES,
++        cert: RootCertificates::FromStaticDers(&[include_bytes!("../res/letknow-stage.cer")]),
+         min_tls_version: Some(SslVersion::TLS1_3),
+-        http_version: Some(HttpVersion::Http2),
++        http_version: Some(HttpVersion::Http1_1),
+         confirmation_header_name: Some(TIMESTAMP_HEADER_NAME),
+-        proxy: Some(ConnectionProxyConfig {
+-            path_prefix: "/service-staging",
+-            configs: [PROXY_CONFIG_F_STAGING, PROXY_CONFIG_G],
+-        }),
++        proxy: None,
+     },
+ };
+ 
+@@ -105,22 +96,20 @@ const DOMAIN_CONFIG_CDSI: DomainConfig = DomainConfig {
+     ip_v6: &[ip_addr!(v6, "2603:1030:7::1")],
+ };
+ 
++// The LetKnow enclave transport has a different attestation contract.
+ const DOMAIN_CONFIG_CDSI_STAGING: DomainConfig = DomainConfig {
++    ip_v4: &[],
++    ip_v6: &[],
+     connect: ConnectionConfig {
+         service: ServiceName("cdsi"),
+-        hostname: "cdsi.staging.signal.org",
+-        port: DEFAULT_HTTPS_PORT,
+-        cert: SIGNAL_ROOT_CERTIFICATES,
++        hostname: "chat.stage.letknow.info",
++        port: NonZeroU16::new(8443).unwrap(),
++        cert: RootCertificates::FromStaticDers(&[include_bytes!("../res/letknow-stage.cer")]),
+         min_tls_version: Some(SslVersion::TLS1_3),
+         http_version: Some(HttpVersion::Http1_1),
+         confirmation_header_name: None,
+-        proxy: Some(ConnectionProxyConfig {
+-            path_prefix: "/cdsi-staging",
+-            configs: [PROXY_CONFIG_F_STAGING, PROXY_CONFIG_G],
+-        }),
++        proxy: None,
+     },
+-    ip_v4: &[ip_addr!(v4, "104.43.162.137")],
+-    ip_v6: &[ip_addr!(v6, "2603:1030:7::732")],
+ };
+ 
+ const DOMAIN_CONFIG_SVR2: DomainConfig = DomainConfig {
+@@ -157,64 +146,36 @@ const DOMAIN_CONFIG_SVR2: DomainConfig = DomainConfig {
+     ],
+ };
+ 
++// The LetKnow enclave transport has a different attestation contract.
+ const DOMAIN_CONFIG_SVR2_STAGING: DomainConfig = DomainConfig {
++    ip_v4: &[],
++    ip_v6: &[],
+     connect: ConnectionConfig {
+         service: ServiceName("svr2"),
+-        hostname: "svr2.staging.signal.org",
++        hostname: "svr2.invalid",
+         port: DEFAULT_HTTPS_PORT,
+-        cert: SIGNAL_ROOT_CERTIFICATES,
++        cert: RootCertificates::FromStaticDers(&[include_bytes!("../res/letknow-stage.cer")]),
+         min_tls_version: Some(SslVersion::TLS1_3),
+         http_version: Some(HttpVersion::Http1_1),
+         confirmation_header_name: None,
+-        proxy: Some(ConnectionProxyConfig {
+-            path_prefix: "/svr2-staging",
+-            configs: [PROXY_CONFIG_F_STAGING, PROXY_CONFIG_G],
+-        }),
++        proxy: None,
+     },
+-    ip_v4: &[
+-        ip_addr!(v4, "104.43.134.192"),
+-        ip_addr!(v4, "20.253.229.239"),
+-        ip_addr!(v4, "157.55.188.67"),
+-        ip_addr!(v4, "20.127.86.118"),
+-        ip_addr!(v4, "20.186.175.196"),
+-    ],
+-    ip_v6: &[
+-        ip_addr!(v6, "2603:1030:20e:31::20e"),
+-        ip_addr!(v6, "2603:1030:403:29::7f"),
+-        ip_addr!(v6, "2603:1030:b:2c::26"),
+-        ip_addr!(v6, "2603:1030:800:5::bfee:ab23"),
+-        ip_addr!(v6, "2603:1030:a04:16::3a"),
+-    ],
+ };
+ 
++// The LetKnow enclave transport has a different attestation contract.
+ const DOMAIN_CONFIG_SVRB_STAGING: DomainConfig = DomainConfig {
++    ip_v4: &[],
++    ip_v6: &[],
+     connect: ConnectionConfig {
+         service: ServiceName("svrb"),
+-        hostname: "svrb.staging.signal.org",
++        hostname: "svrb.invalid",
+         port: DEFAULT_HTTPS_PORT,
+-        cert: SIGNAL_ROOT_CERTIFICATES,
++        cert: RootCertificates::FromStaticDers(&[include_bytes!("../res/letknow-stage.cer")]),
+         min_tls_version: Some(SslVersion::TLS1_3),
+         http_version: Some(HttpVersion::Http1_1),
+         confirmation_header_name: None,
+-        proxy: Some(ConnectionProxyConfig {
+-            path_prefix: "/svrb-staging",
+-            configs: [PROXY_CONFIG_F_STAGING, PROXY_CONFIG_G],
+-        }),
++        proxy: None,
+     },
+-    ip_v4: &[
+-        ip_addr!(v4, "20.45.59.200"),
+-        ip_addr!(v4, "132.196.9.248"),
+-        ip_addr!(v4, "52.225.216.56"),
+-        ip_addr!(v4, "20.66.46.240"),
+-        ip_addr!(v4, "172.178.57.240"),
+-    ],
+-    ip_v6: &[
+-        ip_addr!(v6, "2a01:111:f100:2004::8975:6ea4"),
+-        ip_addr!(v6, "2603:1030:408:7::31"),
+-        ip_addr!(v6, "2603:1030:b:29::8f"),
+-        ip_addr!(v6, "2603:1030:800:5::bfee:ab24"),
+-        ip_addr!(v6, "2603:1030:a04:26::82"),
+-    ],
+ };
+ 
+ const DOMAIN_CONFIG_SVRB_PROD: DomainConfig = DomainConfig {
+@@ -309,7 +270,7 @@ pub static REFLECTOR_PROVIDERS_PROD: std::sync::LazyLock<[ReflectorProviderConfi
+     });
+ 
+ pub(crate) const ENDPOINT_PARAMS_CDSI_STAGING: EndpointParams<'static, Cdsi> = EndpointParams {
+-    mr_enclave: MrEnclave::new(attest::constants::ENCLAVE_ID_CDSI_STAGING),
++    mr_enclave: MrEnclave::new(b"letknow-nitro-cdsi"),
+     raft_config: (),
+ };
+ 
+diff --git a/rust/attest/src/nitro.rs b/rust/attest/src/nitro.rs
+new file mode 100644
+index 0000000..654f61f
+--- /dev/null
++++ b/rust/attest/src/nitro.rs
+@@ -0,0 +1,706 @@
++// Copyright 2023 Signal Messenger, LLC.
++// SPDX-License-Identifier: AGPL-3.0-only
++// Adapted for the experimental LetKnow CDSI protocol from libsignal's former Nitro verifier.
++
++//! AWS Nitro attestation verification for experimental protected services.
++//! Trust comes from the pinned AWS root and caller-owned PCRs, never from the peer.
++
++use std::collections::BTreeMap;
++use std::io::Cursor;
++use std::time::{Duration, SystemTime};
++
++use boring_signal::bn::BigNum;
++use boring_signal::ecdsa::EcdsaSig;
++use boring_signal::nid::Nid;
++use boring_signal::stack::Stack;
++use boring_signal::x509::store::X509StoreBuilder;
++use boring_signal::x509::{X509, X509StoreContext};
++use ciborium::value::Value;
++use sha2::{Digest, Sha384};
++use subtle::ConstantTimeEq;
++
++pub const MAX_DOCUMENT_SIZE: usize = 16 * 1024;
++pub const KEY_BINDING_CONTEXT: &[u8] = b"letknow-cdsi-nitro-v1\0";
++const MAX_AGE: Duration = Duration::from_secs(300);
++const CLOCK_SKEW: Duration = Duration::from_secs(30);
++const ROOT: &[u8] = include_bytes!("../res/nitro_root_certificate.pem");
++
++/// Exact approved PCR0, PCR1, and PCR2, in that order. Zero values are forbidden.
++#[derive(Clone, Debug)]
++pub struct ExpectedPcrs(pub [[u8; 48]; 3]);
++
++#[derive(Debug, thiserror::Error, PartialEq, Eq)]
++pub enum Error {
++    #[error("invalid or oversized CBOR")]
++    Cbor,
++    #[error("invalid COSE Sign1 envelope")]
++    Cose,
++    #[error("invalid attestation document")]
++    Document,
++    #[error("invalid AWS certificate chain")]
++    Certificate,
++    #[error("invalid attestation signature")]
++    Signature,
++    #[error("missing, debug, or unexpected PCR measurement")]
++    Measurements,
++    #[error("stale attestation or invalid verification time")]
++    Time,
++    #[error("attestation challenge does not match")]
++    Challenge,
++    #[error("invalid protocol or session key binding")]
++    KeyBinding,
++}
++
++/// Verifies the AWS chain, signature, freshness, challenge, PCRs, and session key binding.
++/// Returns the authenticated X25519 public key for the subsequent Noise handshake.
++pub fn verify(
++    evidence: &[u8],
++    expected: &ExpectedPcrs,
++    challenge: &[u8; 32],
++    now: SystemTime,
++) -> Result<[u8; 32], Error> {
++    let envelope = Envelope::parse(evidence)?;
++    let document = Document::parse(&envelope.payload)?;
++    envelope.verify_signature(&document, now)?;
++    document.verify_claims(expected, challenge, now)
++}
++
++/// Verify the upstream recovery protocol, which binds protobuf claims in user_data.
++/// Recovery evidence has no request nonce. Its age limit comes from local policy.
++#[cfg(feature = "nitro-recovery")]
++pub(crate) fn verify_recovery(
++    evidence: &[u8],
++    expected: &ExpectedPcrs,
++    config: &crate::svr2::RaftConfig,
++    now: SystemTime,
++) -> Result<crate::proto::svr::AttestationData, Error> {
++    let envelope = Envelope::parse(evidence)?;
++    let document = Document::parse(&envelope.payload)?;
++    envelope.verify_signature(&document, now)?;
++    document.verify_recovery_claims(expected, config, now)
++}
++
++fn decode(bytes: &[u8]) -> Result<Value, Error> {
++    if bytes.is_empty() || bytes.len() > MAX_DOCUMENT_SIZE {
++        return Err(Error::Cbor);
++    }
++    let mut cursor = Cursor::new(bytes);
++    let value =
++        ciborium::de::from_reader_with_recursion_limit(&mut cursor, 16).map_err(|_| Error::Cbor)?;
++    if cursor.position() != bytes.len() as u64 {
++        return Err(Error::Cbor);
++    }
++    Ok(value)
++}
++
++fn encode(value: &Value) -> Result<Vec<u8>, Error> {
++    let mut output = Vec::new();
++    ciborium::into_writer(value, &mut output).map_err(|_| Error::Cbor)?;
++    Ok(output)
++}
++
++struct Envelope {
++    protected: Vec<u8>,
++    payload: Vec<u8>,
++    signature: Vec<u8>,
++}
++
++impl Envelope {
++    fn parse(bytes: &[u8]) -> Result<Self, Error> {
++        let value = match decode(bytes)? {
++            Value::Tag(18, inner) => *inner,
++            value => value,
++        };
++        let parts: [Value; 4] = value
++            .into_array()
++            .map_err(|_| Error::Cose)?
++            .try_into()
++            .map_err(|_| Error::Cose)?;
++        let [
++            Value::Bytes(protected),
++            Value::Map(unprotected),
++            Value::Bytes(payload),
++            Value::Bytes(signature),
++        ] = parts
++        else {
++            return Err(Error::Cose);
++        };
++        if !unprotected.is_empty() || signature.len() != 96 || payload.is_empty() {
++            return Err(Error::Cose);
++        }
++        let header = decode(&protected)?;
++        if header
++            != Value::Map(vec![(
++                Value::Integer(1.into()),
++                Value::Integer((-35).into()),
++            )])
++        {
++            return Err(Error::Cose);
++        }
++        Ok(Self {
++            protected,
++            payload,
++            signature,
++        })
++    }
++
++    fn signing_bytes(&self) -> Result<Vec<u8>, Error> {
++        encode(&Value::Array(vec![
++            Value::Text("Signature1".into()),
++            Value::Bytes(self.protected.clone()),
++            Value::Bytes(vec![]),
++            Value::Bytes(self.payload.clone()),
++        ]))
++    }
++
++    fn verify_signature(&self, document: &Document, now: SystemTime) -> Result<(), Error> {
++        let certificate = document.verified_certificate(now)?;
++        let key = certificate
++            .public_key()
++            .and_then(|k| k.ec_key())
++            .map_err(|_| Error::Certificate)?;
++        if key.group().curve_name() != Some(Nid::SECP384R1) {
++            return Err(Error::Certificate);
++        }
++        // parse() checked the exact signature length before either slice is used.
++        let r = BigNum::from_slice(&self.signature[..48]).map_err(|_| Error::Signature)?;
++        let s = BigNum::from_slice(&self.signature[48..]).map_err(|_| Error::Signature)?;
++        let signature = EcdsaSig::from_private_components(r, s).map_err(|_| Error::Signature)?;
++        let digest = Sha384::digest(self.signing_bytes()?);
++        if !signature
++            .verify(&digest, &key)
++            .map_err(|_| Error::Signature)?
++        {
++            return Err(Error::Signature);
++        }
++        Ok(())
++    }
++}
++
++struct Document {
++    timestamp: u64,
++    pcrs: BTreeMap<usize, [u8; 48]>,
++    certificate: Vec<u8>,
++    cabundle: Vec<Vec<u8>>,
++    user_data: Vec<u8>,
++    nonce: Vec<u8>,
++    public_key: Vec<u8>,
++}
++
++impl Document {
++    #[cfg(feature = "nitro-recovery")]
++    fn verify_recovery_claims(
++        &self,
++        expected: &ExpectedPcrs,
++        config: &crate::svr2::RaftConfig,
++        now: SystemTime,
++    ) -> Result<crate::proto::svr::AttestationData, Error> {
++        use prost::Message;
++        if config.simulated
++            || !matches!(config.db_version, 2 | 4)
++            || config.attestation_timeout == 0
++            || config.min_voting_replicas == 0
++            || config.max_voting_replicas < config.min_voting_replicas
++            || !self.public_key.is_empty()
++            || !self.nonce.is_empty()
++        {
++            return Err(Error::KeyBinding);
++        }
++        let now = now
++            .duration_since(SystemTime::UNIX_EPOCH)
++            .map_err(|_| Error::Time)?;
++        let issued = Duration::from_millis(self.timestamp);
++        if issued > now.saturating_add(CLOCK_SKEW)
++            || now.saturating_sub(issued) > Duration::from_secs(config.attestation_timeout.into())
++        {
++            return Err(Error::Time);
++        }
++        for (index, approved) in expected.0.iter().enumerate() {
++            let actual = self.pcrs.get(&index).ok_or(Error::Measurements)?;
++            if approved.iter().all(|b| *b == 0) || !bool::from(actual.ct_eq(approved)) {
++                return Err(Error::Measurements);
++            }
++        }
++        let data = crate::proto::svr::AttestationData::decode(self.user_data.as_slice())
++            .map_err(|_| Error::KeyBinding)?;
++        if data.public_key.len() != 32
++            || data.public_key.iter().all(|b| *b == 0)
++            || data
++                .group_config
++                .as_ref()
++                .is_none_or(|actual| config != actual)
++        {
++            return Err(Error::KeyBinding);
++        }
++        Ok(data)
++    }
++
++    fn parse(bytes: &[u8]) -> Result<Self, Error> {
++        let entries = decode(bytes)?.into_map().map_err(|_| Error::Document)?;
++        let mut fields = BTreeMap::new();
++        for (key, value) in entries {
++            let key = key.into_text().map_err(|_| Error::Document)?;
++            if fields.insert(key, value).is_some() {
++                return Err(Error::Document);
++            }
++        }
++        let module = take(&mut fields, "module_id")?
++            .into_text()
++            .map_err(|_| Error::Document)?;
++        if module.is_empty()
++            || module.len() > 256
++            || take(&mut fields, "digest")? != Value::Text("SHA384".into())
++        {
++            return Err(Error::Document);
++        }
++        let timestamp = take(&mut fields, "timestamp")?
++            .into_integer()
++            .map_err(|_| Error::Document)?;
++        let timestamp = u64::try_from(timestamp).map_err(|_| Error::Document)?;
++        if timestamp == 0 {
++            return Err(Error::Document);
++        }
++        let pairs = take(&mut fields, "pcrs")?
++            .into_map()
++            .map_err(|_| Error::Document)?;
++        if pairs.is_empty() || pairs.len() > 32 {
++            return Err(Error::Document);
++        }
++        let mut pcrs = BTreeMap::new();
++        for (index, value) in pairs {
++            let index = index.into_integer().map_err(|_| Error::Document)?;
++            let index = usize::try_from(index).map_err(|_| Error::Document)?;
++            let pcr: [u8; 48] = value
++                .into_bytes()
++                .map_err(|_| Error::Document)?
++                .try_into()
++                .map_err(|_| Error::Document)?;
++            if index >= 32 || pcrs.insert(index, pcr).is_some() {
++                return Err(Error::Document);
++            }
++        }
++        let certificate = certificate_bytes(take(&mut fields, "certificate")?)?;
++        let bundle = take(&mut fields, "cabundle")?
++            .into_array()
++            .map_err(|_| Error::Document)?;
++        if bundle.is_empty() || bundle.len() > 8 {
++            return Err(Error::Document);
++        }
++        let cabundle = bundle
++            .into_iter()
++            .map(certificate_bytes)
++            .collect::<Result<_, _>>()?;
++        let user_data = optional_bytes(fields.remove("user_data"))?;
++        let nonce = optional_bytes(fields.remove("nonce"))?;
++        // This protocol binds its raw session key in user_data, not in public_key.
++        let public_key = optional_bytes(fields.remove("public_key"))?;
++        if !fields.is_empty() {
++            return Err(Error::Document);
++        }
++        Ok(Self {
++            timestamp,
++            pcrs,
++            certificate,
++            cabundle,
++            user_data,
++            nonce,
++            public_key,
++        })
++    }
++
++    fn verified_certificate(&self, now: SystemTime) -> Result<X509, Error> {
++        let seconds = now
++            .duration_since(SystemTime::UNIX_EPOCH)
++            .map_err(|_| Error::Time)?
++            .as_secs();
++        let seconds = seconds.try_into().map_err(|_| Error::Time)?;
++        let check = || -> Result<X509, boring_signal::error::ErrorStack> {
++            let leaf = X509::from_der(&self.certificate)?;
++            let mut chain = Stack::new()?;
++            for der in &self.cabundle {
++                chain.push(X509::from_der(der)?)?;
++            }
++            let mut trust = X509StoreBuilder::new()?;
++            trust.param_mut().set_time(seconds);
++            trust.add_cert(X509::from_pem(ROOT)?)?;
++            let mut context = X509StoreContext::new()?;
++            let valid = context.init(&trust.build(), &leaf, &chain, |ctx| ctx.verify_cert())?;
++            if !valid {
++                return Err(boring_signal::error::ErrorStack::get());
++            }
++            Ok(leaf)
++        };
++        check().map_err(|_| Error::Certificate)
++    }
++
++    fn verify_claims(
++        &self,
++        expected: &ExpectedPcrs,
++        challenge: &[u8; 32],
++        now: SystemTime,
++    ) -> Result<[u8; 32], Error> {
++        if !self.public_key.is_empty() {
++            return Err(Error::KeyBinding);
++        }
++        let now = now
++            .duration_since(SystemTime::UNIX_EPOCH)
++            .map_err(|_| Error::Time)?;
++        let issued = Duration::from_millis(self.timestamp);
++        if issued > now.saturating_add(CLOCK_SKEW) || now.saturating_sub(issued) > MAX_AGE {
++            return Err(Error::Time);
++        }
++        if !bool::from(self.nonce.as_slice().ct_eq(challenge)) {
++            return Err(Error::Challenge);
++        }
++        for (index, expected) in expected.0.iter().enumerate() {
++            let actual = self.pcrs.get(&index).ok_or(Error::Measurements)?;
++            if expected.iter().all(|b| *b == 0) || !bool::from(actual.ct_eq(expected)) {
++                return Err(Error::Measurements);
++            }
++        }
++        let key = self
++            .user_data
++            .strip_prefix(KEY_BINDING_CONTEXT)
++            .ok_or(Error::KeyBinding)?;
++        let key: [u8; 32] = key.try_into().map_err(|_| Error::KeyBinding)?;
++        if key == [0; 32] {
++            return Err(Error::KeyBinding);
++        }
++        Ok(key)
++    }
++}
++
++fn take(fields: &mut BTreeMap<String, Value>, name: &str) -> Result<Value, Error> {
++    fields.remove(name).ok_or(Error::Document)
++}
++
++fn certificate_bytes(value: Value) -> Result<Vec<u8>, Error> {
++    let bytes = value.into_bytes().map_err(|_| Error::Document)?;
++    if !(1..=1024).contains(&bytes.len()) {
++        return Err(Error::Document);
++    }
++    Ok(bytes)
++}
++
++fn optional_bytes(value: Option<Value>) -> Result<Vec<u8>, Error> {
++    match value {
++        None | Some(Value::Null) => Ok(vec![]),
++        Some(Value::Bytes(bytes)) if bytes.len() <= 1024 => Ok(bytes),
++        _ => Err(Error::Document),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    const SIGNED: &[u8] = include_bytes!("../tests/data/nitro_legacy_signed.dat");
++
++    fn now() -> SystemTime {
++        SystemTime::UNIX_EPOCH + Duration::from_secs(1684362463)
++    }
++    fn claims() -> Document {
++        Document {
++            timestamp: 1684362463000,
++            pcrs: BTreeMap::from([(0, [1; 48]), (1, [2; 48]), (2, [3; 48])]),
++            certificate: vec![],
++            cabundle: vec![],
++            public_key: vec![],
++            user_data: [KEY_BINDING_CONTEXT, &[4; 32]].concat(),
++            nonce: vec![5; 32],
++        }
++    }
++    fn expected() -> ExpectedPcrs {
++        ExpectedPcrs([[1; 48], [2; 48], [3; 48]])
++    }
++
++    #[cfg(feature = "nitro-recovery")]
++    #[test]
++    fn recovery_binds_database_group_and_replica_policy() {
++        use prost::Message;
++
++        use crate::proto::svr;
++        use crate::svr2::RaftConfig;
++        let mut policy = RaftConfig {
++            group_id: 123,
++            min_voting_replicas: 1,
++            max_voting_replicas: 3,
++            super_majority: 0,
++            db_version: 2,
++            attestation_timeout: 3600,
++            simulated: false,
++        };
++        let group = svr::RaftGroupConfig {
++            group_id: 123,
++            min_voting_replicas: 1,
++            max_voting_replicas: 3,
++            super_majority: 0,
++            db_version: 2,
++            attestation_timeout: 3600,
++            simulated: false,
++        };
++        let mut document = claims();
++        document.nonce.clear();
++        let mut data = svr::AttestationData {
++            minimum_limits: None,
++            public_key: vec![4; 32],
++            group_config: Some(group.clone()),
++        };
++        document.user_data = data.encode_to_vec();
++        assert!(
++            document
++                .verify_recovery_claims(&expected(), &policy, now())
++                .is_ok()
++        );
++        let mut alternatives = vec![];
++        let mut altered = group.clone();
++        altered.group_id += 1;
++        alternatives.push(altered);
++        let mut altered = group.clone();
++        altered.min_voting_replicas += 1;
++        alternatives.push(altered);
++        let mut altered = group.clone();
++        altered.max_voting_replicas += 1;
++        alternatives.push(altered);
++        let mut altered = group.clone();
++        altered.super_majority += 1;
++        alternatives.push(altered);
++        let mut altered = group.clone();
++        altered.db_version = 4;
++        alternatives.push(altered);
++        let mut altered = group.clone();
++        altered.attestation_timeout += 1;
++        alternatives.push(altered);
++        let mut altered = group.clone();
++        altered.simulated = true;
++        alternatives.push(altered);
++        for altered in alternatives {
++            data.group_config = Some(altered);
++            document.user_data = data.encode_to_vec();
++            assert_eq!(
++                document
++                    .verify_recovery_claims(&expected(), &policy, now())
++                    .unwrap_err(),
++                Error::KeyBinding
++            );
++        }
++        policy.db_version = 4;
++        data.group_config = Some(svr::RaftGroupConfig {
++            db_version: 4,
++            ..group
++        });
++        document.user_data = data.encode_to_vec();
++        assert!(
++            document
++                .verify_recovery_claims(&expected(), &policy, now())
++                .is_ok()
++        );
++        assert_eq!(
++            document
++                .verify_recovery_claims(&expected(), &policy, now() + Duration::from_secs(3601))
++                .unwrap_err(),
++            Error::Time
++        );
++        assert_eq!(
++            document
++                .verify_recovery_claims(&expected(), &policy, now() - Duration::from_secs(31))
++                .unwrap_err(),
++            Error::Time
++        );
++        let mut pcrs = expected();
++        pcrs.0[0] = [0; 48];
++        assert_eq!(
++            document
++                .verify_recovery_claims(&pcrs, &policy, now())
++                .unwrap_err(),
++            Error::Measurements
++        );
++        document.nonce.push(1);
++        assert!(
++            document
++                .verify_recovery_claims(&expected(), &policy, now())
++                .is_err()
++        );
++        document.nonce.clear();
++        data.public_key.fill(0);
++        document.user_data = data.encode_to_vec();
++        assert!(
++            document
++                .verify_recovery_claims(&expected(), &policy, now())
++                .is_err()
++        );
++        data.public_key = vec![4; 32];
++        data.group_config = None;
++        document.user_data = data.encode_to_vec();
++        assert!(
++            document
++                .verify_recovery_claims(&expected(), &policy, now())
++                .is_err()
++        );
++        // The CDSI challenge protocol must remain distinct.
++        assert!(
++            claims()
++                .verify_recovery_claims(&expected(), &policy, now())
++                .is_err()
++        );
++    }
++
++    #[test]
++    fn verifies_historical_aws_signature() {
++        let envelope = Envelope::parse(SIGNED).unwrap();
++        let document = Document::parse(&envelope.payload).unwrap();
++        envelope.verify_signature(&document, now()).unwrap();
++    }
++    #[test]
++    fn rejects_expired_or_untrusted_certificate() {
++        let envelope = Envelope::parse(SIGNED).unwrap();
++        let mut document = Document::parse(&envelope.payload).unwrap();
++        assert_eq!(
++            envelope.verify_signature(&document, SystemTime::UNIX_EPOCH),
++            Err(Error::Certificate)
++        );
++        assert_eq!(
++            envelope.verify_signature(&document, now() + Duration::from_secs(86400 * 365)),
++            Err(Error::Certificate)
++        );
++        document.certificate = X509::from_pem(ROOT).unwrap().to_der().unwrap();
++        assert!(envelope.verify_signature(&document, now()).is_err());
++    }
++    #[test]
++    fn rejects_changed_signature_or_payload() {
++        let mut envelope = Envelope::parse(SIGNED).unwrap();
++        let document = Document::parse(&envelope.payload).unwrap();
++        envelope.signature[0] ^= 1;
++        assert_eq!(
++            envelope.verify_signature(&document, now()),
++            Err(Error::Signature)
++        );
++        envelope.signature[0] ^= 1;
++        envelope.payload[0] ^= 1;
++        assert_eq!(
++            envelope.verify_signature(&document, now()),
++            Err(Error::Signature)
++        );
++    }
++    #[test]
++    fn binds_key_protocol_challenge_and_measurements() {
++        assert_eq!(
++            claims().verify_claims(&expected(), &[5; 32], now()),
++            Ok([4; 32])
++        );
++        let mut document = claims();
++        document.user_data[0] ^= 1;
++        assert_eq!(
++            document.verify_claims(&expected(), &[5; 32], now()),
++            Err(Error::KeyBinding)
++        );
++        document = claims();
++        document.user_data.pop();
++        assert_eq!(
++            document.verify_claims(&expected(), &[5; 32], now()),
++            Err(Error::KeyBinding)
++        );
++        document = claims();
++        document.user_data = [KEY_BINDING_CONTEXT, &[0; 32]].concat();
++        assert_eq!(
++            document.verify_claims(&expected(), &[5; 32], now()),
++            Err(Error::KeyBinding)
++        );
++        assert_eq!(
++            claims().verify_claims(&expected(), &[6; 32], now()),
++            Err(Error::Challenge)
++        );
++        for index in 0..3 {
++            let mut document = claims();
++            document.pcrs.remove(&index);
++            assert_eq!(
++                document.verify_claims(&expected(), &[5; 32], now()),
++                Err(Error::Measurements)
++            );
++            document.pcrs.insert(index, [0; 48]);
++            assert_eq!(
++                document.verify_claims(&expected(), &[5; 32], now()),
++                Err(Error::Measurements)
++            );
++            let mut policy = expected();
++            policy.0[index] = [0; 48];
++            assert_eq!(
++                document.verify_claims(&policy, &[5; 32], now()),
++                Err(Error::Measurements)
++            );
++        }
++    }
++    #[test]
++    fn rejects_stale_and_future_documents() {
++        assert_eq!(
++            claims().verify_claims(&expected(), &[5; 32], now() + Duration::from_secs(301)),
++            Err(Error::Time)
++        );
++        assert_eq!(
++            claims().verify_claims(&expected(), &[5; 32], now() - Duration::from_secs(31)),
++            Err(Error::Time)
++        );
++        assert_eq!(
++            claims().verify_claims(
++                &expected(),
++                &[5; 32],
++                SystemTime::UNIX_EPOCH - Duration::from_secs(1)
++            ),
++            Err(Error::Time)
++        );
++    }
++    #[test]
++    fn malformed_envelopes_never_panic() {
++        for length in 0..SIGNED.len() {
++            assert!(Envelope::parse(&SIGNED[..length]).is_err());
++        }
++        for major in [0x5b, 0x7b, 0x9b, 0xbb] {
++            let mut huge = vec![major];
++            huge.extend_from_slice(&u64::MAX.to_be_bytes());
++            assert!(decode(&huge).is_err());
++        }
++        let mut trailing = SIGNED.to_vec();
++        trailing.push(0);
++        assert!(Envelope::parse(&trailing).is_err());
++        assert!(Envelope::parse(&vec![0; MAX_DOCUMENT_SIZE + 1]).is_err());
++        let mut deep = vec![0x81; 64];
++        deep.push(0);
++        assert!(decode(&deep).is_err());
++        let value = decode(SIGNED).unwrap();
++        let array = value.into_array().unwrap();
++        for replacement in [Value::Bytes(vec![0xff]), Value::Bytes(vec![])] {
++            let mut array = array.clone();
++            array[0] = replacement;
++            assert!(Envelope::parse(&encode(&Value::Array(array)).unwrap()).is_err());
++        }
++        let mut array = array.clone();
++        array[3] = Value::Bytes(vec![0; 95]);
++        assert!(Envelope::parse(&encode(&Value::Array(array)).unwrap()).is_err());
++        assert!(
++            Envelope::parse(&encode(&Value::Tag(17, Box::new(value_from_signed()))).unwrap())
++                .is_err()
++        );
++        assert!(
++            Envelope::parse(&encode(&Value::Tag(18, Box::new(value_from_signed()))).unwrap())
++                .is_ok()
++        );
++    }
++    fn value_from_signed() -> Value {
++        decode(SIGNED).unwrap()
++    }
++    #[test]
++    fn rejects_duplicate_fields_and_registers() {
++        let envelope = Envelope::parse(SIGNED).unwrap();
++        let entries = decode(&envelope.payload).unwrap().into_map().unwrap();
++        let mut duplicate = entries.clone();
++        duplicate.push(entries[0].clone());
++        assert!(Document::parse(&encode(&Value::Map(duplicate)).unwrap()).is_err());
++        let mut entries = entries;
++        let (_, pcrs) = entries
++            .iter_mut()
++            .find(|(k, _)| *k == Value::Text("pcrs".into()))
++            .unwrap();
++        let pairs = pcrs.as_map_mut().unwrap();
++        pairs.push(pairs[0].clone());
++        assert!(Document::parse(&encode(&Value::Map(entries)).unwrap()).is_err());
++    }
++}
+diff --git a/rust/attest/tests/data/nitro_legacy_signed.dat b/rust/attest/tests/data/nitro_legacy_signed.dat
+new file mode 100644
+index 0000000000000000000000000000000000000000..db66f287f15844aac3464a7d99def968e44760b1
+GIT binary patch
+literal 4445
+zcmd6pc~BF17RPfDt`Lx0k;D7Iz^`+V1W`PYL)3Ld<j^SH=?+A~l>`+JG^mIUD2Sk=
+zGR6fNK@?oTv1UN=KtTlrR}@8DMMVM6NKkZeJK`vexLc{3-I`SOAMclZyI=Z!zVE$F
+z9tVlMk;)*GmwDodC^S}rEfb@w#)%n#k3bw2!be<q96k)87z2wG0*J?BB7BYz1sD(J
+z0}(0?#bk1kpZ9bYk1dvqBk%~0h_)dRh)IsS-73&%p;T5x2m}NzKSb>%B<&?+?In~z
+zV8xl8{ZiPNH1TiUo(~g-FMbqd8R+HQUd0Tn^OeKIr8#lw713ilO7F2RpP6h~uv<s_
+zr%<(*=xQ&~(_W&ly~IF!iJ|rqn)VVS?Im>WCC1uI!iAVrE*6P}upA2_tp^FDHTXqT
+zl1W4o$pm*+Mh$&is>V?$HY*AkQ1vDzde=^&kjX%?9Wn&^RI)#XYDV(+gUrAXO`u0J
+z2!Lf_;>b{WR3u~q=$b=anyw!P%jFUbG6qJP69XD`dIY>0{|ODhD}G=|BTo<TgZO}}
+ziO4iCNMmq{l`$|_CTBoS@Jg9eq*yME(liSRyaJN}J1Zk53veJV6JkPaUht=o2LKb|
+zK*2zf{=Z0gDsbydm@`PigLSfje*&xkCRE*zFO@{3>NqMWgpp)~Kv7qe<hZS~YnVFw
+zpq_s|D0z{x`yIAx;+)EB9?8Eocy{pYPtR^wn|oy$j2M-8W76s5;(3eFm)8$V&%7+O
+zF+A{7j%RzK+v7tp?Mbd`YVsUGa_eL3&cueEjB|oUsW8(#+ZNaW8lJhW8IkybLIMO}
+zsELdz6f%ig(ZAB<Fap3xV9wagn$Z&G{Gjxez+uUPrG~{LeWM{IhqF0c_uw(B95;y|
+z<U6Fk<@sEFiQe|<C<!8*V$4e07T@L}qPn{too5yAUQWC?-yqAu*0M)k|7y+F!eilG
+z=^GuM?01=RKZP=BT$m6>Vk1!rwke2Yfpa(nBoH(ESR6ul3&n=nq!!+@^}JH@pzY0~
+z{wV^Vfu;Q~klBEteKj*393zMi0VWS(F?oQ4W5n(Y*&o9{^HJZZ{d>~Fj$FMns<7z$
+zdvB$l^5ijh$|AS=eo#xBwtD!^|L!3>=eYWIYeiY$Fy_z4SLo7POdI#Qw~w$9wJoSy
+zSAR!;S(I7yYb(8(P0c365fAEw#PRwfk1f@4$R;qi(*1Sz3@{BCf3Cd_Ama!CTg?HT
+zVo5Pi9aC!5q~q0=c`ma@npO8h-d*3!k3P0F*06#DLQL%c_Q_%b5aH#{UhkZCu)2I{
+z+eu`t<(>wA@^*Xj%(sh$c}VgU{)UWM2kpvEJ5Bb#dF)wC$+^a(DqQk+)jms|e?*Tz
+zbjMdIE+s}{CGT2x{EKS4+;8am{kOWBW|qP49XrUEqn@RVBB}1GgGgs_E>7W>$EO~J
+z8s#5-|Dq>)+|yNxuDZ^${)zpWwfeoga3D5|$#LoHE-rwLuP#guCm5hw5r_->2xRaP
+zlnGcoe8FL{MI4Mbus!^-$9;pCLT<c)QEA)(#e-Svs_2!v7kvd@G3i0ST!B>_C#T(X
+z@A7-yr#w#!I8Req<wMO=?Cr;e%-LY^)1|0{!uc~VuGmIT&d<wzLR#xdyIM5%myjK%
+zJQ>@<J~)G1biQjN@o~1|I#4tK)6dN40V<9HJ|uv>=4=$j8dz=^9Gov)o%{7%ulzy4
+zMmB#*_M661ht;LB(_e8V(cI6Tf&n3bmCKZZ#KmE9d9<suGj3JJz>d!lN+nJ*mJ|GO
+zkZ7zdjEZo^51nCz&36GpA%ly$uo!G6f-?9RU&P?>SuCCqap8)1Y$yDO{bBjk=5*G)
+zH%~je@Z5<RQ`k+fEPSi(yM-n@^z5AMJE1ee#Nk!IgU;d^`{zw)TFtPislC&PL;S{D
+z>My;SCf#0d7QOyzZ-}?eg)x=Wigt``Fg?Al;GSprbyn^B-pcXU4~&jwDuNdVk*z@j
+z*&K&>-{<D$Hrz12;D}wiO~O+%y_VwsiT$6@`W<jC4!8@4^=W+K6P1UDOniK9h1`H^
+zAGIt#Dq?Y5SRxo@aS<LDcETq)EcuV@{$bF6)uIP16Q2S-8Yy7<*Gt5=hGsCQeFR++
+z;}m0)rT5rs=&v>DcEwfMikAhg!`B}XtZH#kTLo^8yuoWh!iQ}o7TGHIk9{{jUOnY~
+z+pD_a<+V~TRfI(f%WqCa+@qKfyYZ(?T8K%4$HF@QnCFsik-2NOq8%vO2C)HgfDH!a
+z{EH3L>y{{--y)20Q<`_ZT1nRlXc@ZeD;p>_^!XqTtOT)2nKC9Z>XQ#}Y#E>TAja3O
+z&^Y4r_k(zYgCHo1z(NMkg^S|ezz_z4Z%7Ow%7=s^E`~y=%U9kAB><EJCX3*Cjf~c_
+z>N=m5=a+AscE2?~wD5dKZ}Y*-BLX@1c6o^dqw~kx^>!Ur8RdKE$4I~f)luFRmglAf
+zR8M`Os(CZVYh!iBnnS5Rmzv*^yLP6G%T1#sUlWwILcMl9XGePkkrcQs*5MbW&l={7
+zdGS{w_b&>qS+Yi@8+rK2{AU9D0q*!KarwnVT!;hspI1<*FZ}E6%-@(N69m;=-zT*d
+zUg~DhSDolxTdS9P^mqqau&5HbbJ!=MJ{qyLG@0mMFzd*4F11t;_Igty>d<9vYexxd
+zOgd~m<n4#t2|CSIbE}*8LJ`A_e>7dVVeW+QU$DEjG4~By`?E*(STK4J8xaQDfJEtE
+zXmTHeGbX9-+Y!~xCbsjWTiWxbAq5PVh#C($y5|vmF~E98S5|(`Z?{UuL`hZ=cUM#a
+z5{TFply&0WNbjqTi&RUDP1AhZc6Kbty>p7DT0|UT%#mG)G2nL}%X7cPzkJehYW0of
+z(Xog`EL;|j#RWQa-b<QPQ65U&lVIJ+BQJ2Y=&7wuu{X@VmW=6czkVS?94o`5%TQPj
+z`{`dYJL{jY>EQ?yqP5O=64;QfgGEL~3NdwH2(tbzGTULUG4_0-@9gllVq$NTl0RnW
+z4_0|}G{4OCMp=sd<eB8=>N@w(oXx?lm5{4id1lK^I|m;><i?AtqQcl)j$O|ds#Z@<
+aVk7C@6O`6wZ{IvhquKq_M3Eg{b>!b5l)*Fr
+
+literal 0
+HcmV?d00001
+

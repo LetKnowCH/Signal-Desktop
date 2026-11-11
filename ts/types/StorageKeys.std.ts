@@ -151,6 +151,7 @@ export type StorageAccessType = {
   chromiumRegistrationDone: '';
   phoneNumberSharingMode: PhoneNumberSharingMode;
   phoneNumberDiscoverability: PhoneNumberDiscoverability;
+  letknowWallet: string;
   pinnedConversationIds: ReadonlyArray<string>;
   preferContactAvatars: boolean;
   textFormatting: boolean;
@@ -610,6 +611,7 @@ const STORAGE_KEYS_TO_REMOVE_AFTER_UNLINK = [
   'pinReminderLastCompleted',
   'pinReminderNextInterval',
   'backupKeyViewed',
+  'letknowWallet',
   'payments',
   'call-system-notification',
 ] as const satisfies ReadonlyArray<keyof StorageAccessType>;

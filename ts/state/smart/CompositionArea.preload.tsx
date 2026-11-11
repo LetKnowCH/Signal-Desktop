@@ -1,6 +1,8 @@
 // Copyright 2019 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { ChatWallet } from '../../letknow/WalletPanel.preload.tsx';
+import { walletEnabled } from '../../letknow/Wallet.preload.ts';
 import { useCallback, useMemo, memo } from 'react';
 import { useSelector } from 'react-redux';
 import { CompositionArea } from '../../components/CompositionArea.dom.tsx';
@@ -275,145 +277,153 @@ export const SmartCompositionArea = memo(function SmartCompositionArea({
   );
 
   return (
-    <CompositionArea
-      // Base
-      conversationId={id}
-      draftBodyRanges={hydratedDraftBodyRanges ?? null}
-      draftEditMessage={draftEditMessage ?? null}
-      draftText={conversation.draftText ?? null}
-      focusCounter={focusCounter}
-      getPreferredBadge={getPreferredBadge}
-      i18n={i18n}
-      isDisabled={isDisabled}
-      isFormattingEnabled={isFormattingEnabled}
-      isPollSend1to1Enabled={isFeaturedEnabledSelector({
-        betaKey: 'desktop.pollSend1to1.beta',
-        prodKey: 'desktop.pollSend1to1.prod',
-        currentVersion: version,
-        remoteConfig: items.remoteConfig,
-      })}
-      isShareContactEnabled={isFeaturedEnabledSelector({
-        betaKey: 'desktop.shareContact.beta',
-        prodKey: 'desktop.shareContact.prod',
-        currentVersion: version,
-        remoteConfig: items.remoteConfig,
-      })}
-      isActive={isActive}
-      lastEditableMessageId={lastEditableMessageId ?? null}
-      platform={platform}
-      ourConversationId={ourConversationId}
-      sendCounter={sendCounter}
-      shouldHidePopovers={shouldHidePopovers}
-      theme={theme}
-      convertDraftBodyRangesIntoHydrated={convertDraftBodyRangesIntoHydrated}
-      onTextTooLong={onTextTooLong}
-      textIncludesRecoveryKey={textIncludesRecoveryKey}
-      pushPanelForConversation={pushPanelForConversation}
-      discardEditMessage={discardEditMessage}
-      onCloseLinkPreview={onCloseLinkPreview}
-      onEditorStateChange={onEditorStateChange}
-      // MediaEditor
-      conversationSelector={conversationSelector}
-      // AudioCapture
-      errorDialogAudioRecorderType={errorDialogAudioRecorderType ?? null}
-      recordingState={recordingState}
-      cancelRecording={cancelRecording}
-      completeRecording={completeRecording}
-      warmupRecording={warmupRecording}
-      startRecording={startRecording}
-      errorRecording={errorRecording}
-      // AttachmentsList
-      draftAttachments={draftAttachments}
-      addAttachment={addAttachment}
-      removeAttachment={removeAttachment}
-      onClearAttachments={onClearAttachments}
-      processAttachments={processAttachments}
-      // MediaEditor
-      imageToBlurHash={imageToBlurHash}
-      // MediaQualitySelector
-      shouldSendHighQualityAttachments={
-        shouldSendHighQualityAttachments !== undefined
-          ? shouldSendHighQualityAttachments
-          : itemStorage.get('sent-media-quality') === 'high'
-      }
-      setMediaQualitySetting={setMediaQualitySetting}
-      // StagedLinkPreview
-      linkPreviewLoading={linkPreviewLoading}
-      linkPreviewResult={linkPreviewForUI ?? null}
-      // Quote
-      quotedMessageId={quotedMessage?.quote?.messageId ?? null}
-      quotedMessageProps={quotedMessageProps ?? null}
-      quotedMessageAuthorAci={quotedMessage?.quote?.authorAci ?? null}
-      quotedMessageSentAt={quotedMessage?.quote?.id ?? null}
-      setQuoteByMessageId={setQuoteByMessageId}
-      // View Once
-      isViewOnce={isViewOnce}
-      setViewOnce={setViewOnce}
-      // Fun Picker
-      emojiSkinToneDefault={emojiSkinToneDefault}
-      onSelectEmoji={onUseEmoji}
-      // Message Requests
-      acceptedMessageRequest={conversation.acceptedMessageRequest ?? null}
-      removalStage={conversation.removalStage ?? null}
-      addedByName={addedByName}
-      conversationName={conversationName}
-      conversationType={conversation.type}
-      isBlocked={conversation.isBlocked ?? false}
-      isReported={conversation.isReported ?? false}
-      isHidden={conversation.removalStage != null}
-      isSmsOnlyOrUnregistered={
-        isDirectConversation(conversation) &&
-        (isConversationSMSOnly(conversation) ||
-          isConversationEverUnregistered(conversation))
-      }
-      isFetchingUUID={conversation.isFetchingUUID ?? null}
-      isMissingMandatoryProfileSharing={isMissingRequiredProfileSharing(
-        conversation
-      )}
-      acceptConversation={acceptConversation}
-      blockAndReportSpam={blockAndReportSpam}
-      blockConversation={blockConversation}
-      reportSpam={reportSpam}
-      deleteConversation={deleteConversation}
-      getSharedGroupNames={getSharedGroupNames}
-      // Signal Conversation
-      isSignalConversation={isSignalConversation(conversation)}
-      // Groups
-      groupVersion={conversation.groupVersion ?? null}
-      isGroupV1AndDisabled={conversation.isGroupV1AndDisabled ?? null}
-      left={conversation.left ?? null}
-      announcementsOnly={announcementsOnly ?? null}
-      areWeAdmin={areWeAdmin ?? null}
-      areWePending={conversation.areWePending ?? null}
-      areWePendingApproval={conversation.areWePendingApproval ?? null}
-      groupAdmins={groupAdmins}
-      memberColors={memberColors}
-      renderSmartCompositionRecording={renderSmartCompositionRecording}
-      renderSmartCompositionRecordingDraft={
-        renderSmartCompositionRecordingDraft
-      }
-      renderShareContactDialog={renderShareContactDialog}
-      showGV2MigrationDialog={showGV2MigrationDialog}
-      cancelJoinRequest={cancelJoinRequest}
-      sortedGroupMembers={conversation.sortedGroupMembers ?? null}
-      terminated={terminated ?? null}
-      // Select Mode
-      selectedMessageIds={selectedMessageIds}
-      areSelectedMessagesForwardable={areSelectedMessagesForwardable}
-      toggleSelectMode={toggleSelectMode}
-      toggleForwardMessagesModal={toggleForwardMessagesModal}
-      // DraftGifMessageSendModal
-      toggleDraftGifMessageSendModal={toggleDraftGifMessageSendModal}
-      // Dispatch
-      showToast={showToast}
-      sendStickerMessage={sendStickerMessage}
-      sendEditedMessage={sendEditedMessage}
-      sendMultiMediaMessage={sendMultiMediaMessage}
-      sendPoll={sendPoll}
-      scrollToMessage={scrollToMessage}
-      setComposerFocus={setComposerFocus}
-      setMessageToEdit={setMessageToEdit}
-      showConversation={showConversation}
-    />
+    <>
+      {walletEnabled() &&
+        !isGroup &&
+        !conversation.isMe &&
+        !conversation.isBlocked &&
+        conversation.serviceId &&
+        !isDisabled && <ChatWallet key={id} id={id} />}
+      <CompositionArea
+        // Base
+        conversationId={id}
+        draftBodyRanges={hydratedDraftBodyRanges ?? null}
+        draftEditMessage={draftEditMessage ?? null}
+        draftText={conversation.draftText ?? null}
+        focusCounter={focusCounter}
+        getPreferredBadge={getPreferredBadge}
+        i18n={i18n}
+        isDisabled={isDisabled}
+        isFormattingEnabled={isFormattingEnabled}
+        isPollSend1to1Enabled={isFeaturedEnabledSelector({
+          betaKey: 'desktop.pollSend1to1.beta',
+          prodKey: 'desktop.pollSend1to1.prod',
+          currentVersion: version,
+          remoteConfig: items.remoteConfig,
+        })}
+        isShareContactEnabled={isFeaturedEnabledSelector({
+          betaKey: 'desktop.shareContact.beta',
+          prodKey: 'desktop.shareContact.prod',
+          currentVersion: version,
+          remoteConfig: items.remoteConfig,
+        })}
+        isActive={isActive}
+        lastEditableMessageId={lastEditableMessageId ?? null}
+        platform={platform}
+        ourConversationId={ourConversationId}
+        sendCounter={sendCounter}
+        shouldHidePopovers={shouldHidePopovers}
+        theme={theme}
+        convertDraftBodyRangesIntoHydrated={convertDraftBodyRangesIntoHydrated}
+        onTextTooLong={onTextTooLong}
+        textIncludesRecoveryKey={textIncludesRecoveryKey}
+        pushPanelForConversation={pushPanelForConversation}
+        discardEditMessage={discardEditMessage}
+        onCloseLinkPreview={onCloseLinkPreview}
+        onEditorStateChange={onEditorStateChange}
+        // MediaEditor
+        conversationSelector={conversationSelector}
+        // AudioCapture
+        errorDialogAudioRecorderType={errorDialogAudioRecorderType ?? null}
+        recordingState={recordingState}
+        cancelRecording={cancelRecording}
+        completeRecording={completeRecording}
+        warmupRecording={warmupRecording}
+        startRecording={startRecording}
+        errorRecording={errorRecording}
+        // AttachmentsList
+        draftAttachments={draftAttachments}
+        addAttachment={addAttachment}
+        removeAttachment={removeAttachment}
+        onClearAttachments={onClearAttachments}
+        processAttachments={processAttachments}
+        // MediaEditor
+        imageToBlurHash={imageToBlurHash}
+        // MediaQualitySelector
+        shouldSendHighQualityAttachments={
+          shouldSendHighQualityAttachments !== undefined
+            ? shouldSendHighQualityAttachments
+            : itemStorage.get('sent-media-quality') === 'high'
+        }
+        setMediaQualitySetting={setMediaQualitySetting}
+        // StagedLinkPreview
+        linkPreviewLoading={linkPreviewLoading}
+        linkPreviewResult={linkPreviewForUI ?? null}
+        // Quote
+        quotedMessageId={quotedMessage?.quote?.messageId ?? null}
+        quotedMessageProps={quotedMessageProps ?? null}
+        quotedMessageAuthorAci={quotedMessage?.quote?.authorAci ?? null}
+        quotedMessageSentAt={quotedMessage?.quote?.id ?? null}
+        setQuoteByMessageId={setQuoteByMessageId}
+        // View Once
+        isViewOnce={isViewOnce}
+        setViewOnce={setViewOnce}
+        // Fun Picker
+        emojiSkinToneDefault={emojiSkinToneDefault}
+        onSelectEmoji={onUseEmoji}
+        // Message Requests
+        acceptedMessageRequest={conversation.acceptedMessageRequest ?? null}
+        removalStage={conversation.removalStage ?? null}
+        addedByName={addedByName}
+        conversationName={conversationName}
+        conversationType={conversation.type}
+        isBlocked={conversation.isBlocked ?? false}
+        isReported={conversation.isReported ?? false}
+        isHidden={conversation.removalStage != null}
+        isSmsOnlyOrUnregistered={
+          isDirectConversation(conversation) &&
+          (isConversationSMSOnly(conversation) ||
+            isConversationEverUnregistered(conversation))
+        }
+        isFetchingUUID={conversation.isFetchingUUID ?? null}
+        isMissingMandatoryProfileSharing={isMissingRequiredProfileSharing(
+          conversation
+        )}
+        acceptConversation={acceptConversation}
+        blockAndReportSpam={blockAndReportSpam}
+        blockConversation={blockConversation}
+        reportSpam={reportSpam}
+        deleteConversation={deleteConversation}
+        getSharedGroupNames={getSharedGroupNames}
+        // Signal Conversation
+        isSignalConversation={isSignalConversation(conversation)}
+        // Groups
+        groupVersion={conversation.groupVersion ?? null}
+        isGroupV1AndDisabled={conversation.isGroupV1AndDisabled ?? null}
+        left={conversation.left ?? null}
+        announcementsOnly={announcementsOnly ?? null}
+        areWeAdmin={areWeAdmin ?? null}
+        areWePending={conversation.areWePending ?? null}
+        areWePendingApproval={conversation.areWePendingApproval ?? null}
+        groupAdmins={groupAdmins}
+        memberColors={memberColors}
+        renderSmartCompositionRecording={renderSmartCompositionRecording}
+        renderSmartCompositionRecordingDraft={
+          renderSmartCompositionRecordingDraft
+        }
+        renderShareContactDialog={renderShareContactDialog}
+        showGV2MigrationDialog={showGV2MigrationDialog}
+        cancelJoinRequest={cancelJoinRequest}
+        sortedGroupMembers={conversation.sortedGroupMembers ?? null}
+        terminated={terminated ?? null}
+        // Select Mode
+        selectedMessageIds={selectedMessageIds}
+        areSelectedMessagesForwardable={areSelectedMessagesForwardable}
+        toggleSelectMode={toggleSelectMode}
+        toggleForwardMessagesModal={toggleForwardMessagesModal}
+        // DraftGifMessageSendModal
+        toggleDraftGifMessageSendModal={toggleDraftGifMessageSendModal}
+        // Dispatch
+        showToast={showToast}
+        sendStickerMessage={sendStickerMessage}
+        sendEditedMessage={sendEditedMessage}
+        sendMultiMediaMessage={sendMultiMediaMessage}
+        sendPoll={sendPoll}
+        scrollToMessage={scrollToMessage}
+        setComposerFocus={setComposerFocus}
+        setMessageToEdit={setMessageToEdit}
+        showConversation={showConversation}
+      />
+    </>
   );
 });

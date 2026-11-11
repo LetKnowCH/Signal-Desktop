@@ -1,0 +1,145 @@
+.letknow-wallet {
+  margin-inline: auto;
+  padding: 24px clamp(16px, 4vw, 64px);
+  inline-size: 100%;
+  max-inline-size: 940px;
+  block-size: 100%;
+  overflow: auto;
+  color: var(--axon-text-primary, inherit);
+  header,
+  nav,
+  .wallet-actions,
+  .wallet-filters,
+  .wallet-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  header,
+  .wallet-row {
+    justify-content: space-between;
+  }
+  h1 {
+    margin: 2px 0 18px;
+    font-size: 32px;
+  }
+  h2 {
+    margin: 24px 0 12px;
+  }
+  nav {
+    margin-block-end: 22px;
+  }
+  button,
+  select,
+  input {
+    font: inherit;
+    color: inherit;
+    border-radius: 9px;
+    padding: 9px 12px;
+    background: transparent;
+    border: 1px solid #89838e;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+  button.primary,
+  button[aria-current='page'] {
+    background: #633279;
+    color: white;
+    border-color: #633279;
+  }
+  label {
+    display: grid;
+    gap: 6px;
+  }
+  label:has(input[type='checkbox']) {
+    display: flex;
+    align-items: center;
+  }
+  form {
+    display: grid;
+    gap: 16px;
+    max-inline-size: 510px;
+    margin-block: 22px;
+  }
+  fieldset {
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+  small {
+    display: block;
+  }
+  .wallet-summary {
+    display: grid;
+    gap: 12px;
+    border-radius: 18px;
+    padding: 24px;
+    color: white;
+    background: #543264;
+  }
+  .wallet-summary strong {
+    font-size: 34px;
+  }
+  select option {
+    color: CanvasText;
+    background: Canvas;
+  }
+  .wallet-actions,
+  .wallet-filters {
+    margin-block: 18px;
+  }
+  .wallet-row {
+    width: 100%;
+    text-align: start;
+    padding: 14px 8px;
+    border: 0;
+    border-bottom: 1px solid #9996;
+    border-radius: 0;
+  }
+  dd {
+    overflow-wrap: anywhere;
+  }
+  aside,
+  p[role='alert'] {
+    border-inline-start: 3px solid #a35aa8;
+    padding: 10px 14px;
+  }
+}
+.wallet-entry {
+  align-self: end;
+  margin-inline-end: 15px;
+  background: #633279;
+  color: white;
+  border: 0;
+  padding: 8px 14px;
+  border-radius: 20px;
+}
+.wallet-dialog {
+  padding: 0;
+  color: CanvasText;
+  background: Canvas;
+  width: min(630px, 90vw);
+  max-height: 85vh;
+  border-radius: 18px;
+  border: 1px solid #9997;
+}
+.wallet-dialog::backdrop {
+  background: #0008;
+}
+.wallet-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.NavTabs__ItemIcon--Wallet::before {
+  content: 'W';
+  font-weight: 700;
+}

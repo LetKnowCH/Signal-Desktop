@@ -799,6 +799,8 @@ const CHAT_CALLS = {
   getStickerPackUpload: 'v1/sticker/pack/form',
   getBackupCredentials: 'v1/archives/auth',
   keys: 'v2/keys',
+  walletAuth: 'v1/payments/auth',
+  stageDevices: 'v1/devices',
   linkDevice: 'v1/devices/link',
   me: 'v1/accounts/me',
   messages: 'v1/messages',
@@ -1738,6 +1740,20 @@ const cds = new CDSI(libsignalNet, {
     })) as CDSAuthType;
   },
 });
+
+export async function getWalletCredential(): Promise<string> {
+  const auth = await _ajax({
+    host: 'chatService',
+    call: 'walletAuth',
+    httpType: 'GET',
+    responseType: 'json',
+    zodSchema: z.object({ username: z.string(), password: z.string() }),
+  });
+  return (
+    'Basic ' +
+    Buffer.from(auth.username + ':' + auth.password).toString('base64')
+  );
+}
 
 export async function connect({
   username: initialUsername,
@@ -3065,6 +3081,35 @@ export async function disableRegistrationLock(): Promise<void> {
 }
 
 export async function getDevices(): Promise<ReadonlyArray<LinkedDevice>> {
+  if (chatServiceUrl === 'https://chat.stage.letknow.info') {
+    const response = await _ajax({
+      host: 'chatService',
+      call: 'stageDevices',
+      httpType: 'GET',
+      responseType: 'json',
+      zodSchema: z.object({
+        devices: z.array(
+          z.object({
+            id: z.number(),
+            name: z.string().nullish(),
+            lastSeen: z.number(),
+            registrationId: z.number(),
+            createdAtCiphertext: z.string().nullish(),
+          })
+        ),
+      }),
+    });
+    return response.devices.map(device => ({
+      id: device.id,
+      lastSeen: device.lastSeen,
+      registrationId: device.registrationId,
+      encryptedName: Buffer.from(device.name ?? '', 'base64'),
+      createdAtCiphertext: Buffer.from(
+        device.createdAtCiphertext ?? '',
+        'base64'
+      ),
+    }));
+  }
   return _retry(async () => {
     const chat = await socketManager.getAuthenticatedApi();
     return chat.getDevices();

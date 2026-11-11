@@ -43,6 +43,10 @@ export async function afterPack({ appOutDir, packager, electronPlatformName }) {
   const versionsDir = path.join(frameworkDir, 'Versions');
   const currentVersion = path.join(versionsDir, 'Current');
 
+  // The standard Electron archive already uses a versioned macOS framework.
+  if ((await fs.lstat(path.join(frameworkDir, 'Electron Framework'))).isSymbolicLink()) {
+    return;
+  }
   let subFolders = await safeReaddir(currentVersion);
   if (subFolders == null) {
     console.error(`${currentVersion} not found`);
