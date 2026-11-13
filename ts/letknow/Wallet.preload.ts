@@ -1,10 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import fetch from 'node-fetch';
+import { isIP } from 'node:net';
+import {
+  exportFormats,
+  invoiceOrder,
+  receiptSections,
+  shopDetail,
+  shopSummary,
+  validInvoiceAmount,
+} from './merchant.std.ts';
+import type {
+  ActivityQuery,
+  ExportFormat,
+  Invoice,
+  ShopSettings,
+} from './merchant.std.ts';
 import { Agent } from 'node:https';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { z } from 'zod';
 import { DataReader, DataWriter } from '../sql/Client.preload.ts';
 import { itemStorage } from '../textsecure/Storage.preload.ts';
+import { isDone as isRegistrationDone } from '../util/registration.preload.ts';
+import { HTTPError } from '../types/HTTPError.std.ts';
 import { getWalletCredential } from '../textsecure/WebAPI.preload.ts';
 
 const host = 'https://monolith.letknow.com/mobile/';
@@ -32,6 +49,13 @@ const asset = z.object({
   isFiat: z.boolean(),
 });
 const activity = z.object({
+  merchantApproval: z
+    .object({
+      currentCount: z.number(),
+      requiredCount: z.number(),
+      isApprovedByCurrentUser: z.boolean(),
+    })
+    .nullish(),
   operationId: z.string(),
   operationType: z.string(),
   status: z.string(),
@@ -66,6 +90,7 @@ type State = {
   portfolio?: Portfolio;
   history?: Activity[];
   historyAt?: number;
+  invoices?: Invoice[];
   outcome?: string;
 };
 export type Review = {
@@ -87,23 +112,27 @@ type Attempt = {
 let attempt: Attempt | undefined;
 let held = false;
 let challenge: string | undefined;
-class HttpError extends Error {
-  constructor(readonly status: number) {
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly reason?: string
+  ) {
     super('Wallet service returned HTTP ' + status);
   }
 }
-async function request(
+async function fetchWallet(
   url: URL,
   method = 'GET',
-  fields?: Fields | { acis: string[] },
-  authorization?: string
+  fields?: Record<string, unknown>,
+  authorization?: string,
+  accept = 'application/json'
 ) {
   const local = url.origin === new URL(directory).origin;
   const proxy = window.SignalContext.config.walletProxy;
   const response = await fetch(url, {
     method,
     redirect: 'error',
-    size: 2 * 1024 * 1024,
+    size: (accept === 'application/json' ? 2 : 64) * 1024 * 1024,
     signal: AbortSignal.timeout(20000),
     agent: local
       ? directoryAgent
@@ -111,13 +140,29 @@ async function request(
         ? new HttpsProxyAgent(proxy)
         : undefined,
     headers: {
-      Accept: 'application/json',
+      Accept: accept,
       ...(authorization && { Authorization: authorization }),
       ...(fields && { 'Content-Type': 'application/json' }),
     },
     body: fields ? JSON.stringify(fields) : undefined,
   });
-  if (!response.ok) throw new HttpError(response.status);
+  if (!response.ok) {
+    let reason: string | undefined;
+    if (local && url.pathname === '/v1/invoices' && response.status === 400) {
+      const body = await response.json().catch(() => undefined);
+      reason = z.object({ error: z.string() }).safeParse(body).data?.error;
+    }
+    throw new HttpError(response.status, reason);
+  }
+  return response;
+}
+async function request(
+  url: URL,
+  method = 'GET',
+  fields?: Record<string, unknown>,
+  authorization?: string
+) {
+  const response = await fetchWallet(url, method, fields, authorization);
   const raw = await response.text();
   return {
     status: response.status,
@@ -222,11 +267,27 @@ function positive(value: string) {
 function check(ok: boolean) {
   if (!ok) throw Error('The quote changed or is invalid. Request a new quote.');
 }
+export class WalletDeviceLinkError extends Error {
+  constructor() {
+    super('Open Chats and relink this device to use wallet contacts.');
+  }
+}
+
+function requireLinkedDevice() {
+  if (!isRegistrationDone()) throw new WalletDeviceLinkError();
+}
+
 async function directoryCall(
   path: string,
   fields: Fields | { acis: string[] }
 ) {
-  const auth = await getWalletCredential();
+  requireLinkedDevice();
+  const auth = await getWalletCredential().catch((error: unknown) => {
+    if (error instanceof HTTPError && error.code === 401) {
+      throw new WalletDeviceLinkError();
+    }
+    throw error;
+  });
   return (await request(new URL(directory + path), 'POST', fields, auth)).data;
 }
 const tuple = (key: string, value: string): [string, string] => [key, value];
@@ -365,6 +426,7 @@ export class Wallet {
       'portfolio',
       'history',
       'historyAt',
+      'invoices',
     ] as const)
       delete this.state[key];
     attempt = undefined;
@@ -399,35 +461,256 @@ export class Wallet {
   }
   async activityPage(page: number, days: number) {
     const now = Math.floor(Date.now() / 1000);
-    return z
-      .object({ data: activity.array(), hasMorePages: z.boolean() })
-      .parse(
-        await this.read('activities/list', {
-          dateFrom: now - days * 86400,
-          dateTo: now,
-          page,
-          perPage: 50,
-        })
-      );
+    return this.merchantActivity(
+      { dateFrom: now - days * 86400, dateTo: now },
+      page,
+      false,
+      false
+    );
   }
   async activity(page = 1) {
-    const result = await this.activityPage(page, 30);
-    this.state.history = [
-      ...new Map(
-        [...(page === 1 ? [] : (this.state.history ?? [])), ...result.data].map(
-          row => [row.operationId, row]
-        )
-      ).values(),
-    ].slice(0, 150);
-    this.state.historyAt = Date.now();
-    await save(this.state);
-    return result.hasMorePages && this.state.history.length < 150;
+    const now = Math.floor(Date.now() / 1000);
+    const result = await this.merchantActivity(
+      { dateFrom: now - 30 * 86400, dateTo: now },
+      page,
+      false,
+      true
+    );
+    return result.hasMorePages && (this.state.history?.length ?? 0) < 150;
   }
-  async shops() {
+  async merchantActivity(
+    query: ActivityQuery,
+    page: number,
+    pending: boolean,
+    cache: boolean
+  ) {
+    const params = { page, perPage: 50 };
+    const raw = pending
+      ? await this.read('activities/pending-approval', params)
+      : await this.read('activities/list', { ...query, ...params });
+    const result = z
+      .object({ data: activity.array(), hasMorePages: z.boolean() })
+      .parse(raw);
+    if (cache && !pending && (!query.types || result.data.length)) {
+      const saved = this.state.history ?? [];
+      const oldest = Math.min(...result.data.map(item => item.createdAt));
+      const previous =
+        page !== 1 || query.types
+          ? saved
+          : result.hasMorePages
+            ? saved.filter(item => item.createdAt < oldest)
+            : [];
+      this.state.history = [
+        ...new Map(
+          [...previous, ...result.data].map(item => [item.operationId, item])
+        ).values(),
+      ]
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 150);
+      this.state.historyAt = Date.now();
+      await save(this.state);
+    }
+    return result;
+  }
+  async pendingCount() {
     return z
-      .array(z.object({ name: z.string() }))
-      .parse(await this.read('merchant/get-stores-minimal'))
-      .map(x => x.name);
+      .object({ count: z.number() })
+      .parse(await this.read('activities/pending-approval/count')).count;
+  }
+  async receipt(id: string) {
+    return receiptSections(
+      await this.read('activities/detail', { operationId: id })
+    );
+  }
+  async exportActivity(query: ActivityQuery, format: ExportFormat) {
+    const { route, mime } = exportFormats[format];
+    const load = async (force: boolean) =>
+      fetchWallet(
+        endpoint('activities/export-' + route),
+        'POST',
+        query,
+        'Bearer ' + (await this.token(force)),
+        mime
+      );
+    let response;
+    try {
+      response = await load(false);
+    } catch (e) {
+      if (!(e instanceof HttpError && e.status === 401)) throw e;
+      response = await load(true);
+    }
+    return new Uint8Array(await response.arrayBuffer());
+  }
+  async shops(page: number, search: string) {
+    return z.object({ items: shopSummary.array(), lastPage: z.number() }).parse(
+      await this.read('merchant/get-stores', {
+        page,
+        perPage: 25,
+        searchQuery: search,
+      })
+    );
+  }
+  async shopSettings(id: number) {
+    return shopDetail.parse(await this.read('merchant/get-store', { id }));
+  }
+  async saveShop(id: number | undefined, settings: ShopSettings) {
+    const { name, callback, withdrawal, ips, active } = settings;
+    const addresses = ips.trim() ? ips.split(',').map(a => a.trim()) : [];
+    if (!name.trim() || name.trim().length > 255)
+      throw Error('Enter a shop name of up to 255 characters.');
+    for (const value of [
+      callback,
+      ...(withdrawal.trim() ? [withdrawal] : []),
+    ]) {
+      if (
+        !URL.canParse(value) ||
+        !['https:', 'http:'].includes(new URL(value).protocol)
+      )
+        throw Error('Enter a valid HTTP or HTTPS callback URL.');
+    }
+    if (addresses.length > 20 || addresses.some(a => !isIP(a)))
+      throw Error('Enter up to 20 valid IP addresses.');
+    const token = await this.token();
+    try {
+      const response = await fetchWallet(
+        endpoint(
+          id == null ? 'merchant/create-store' : 'merchant/update-store'
+        ),
+        'POST',
+        {
+          ...(id != null && { id }),
+          name: name.trim(),
+          callback_url: callback.trim(),
+          callback_url_withdraw: withdrawal.trim() || null,
+          ips: addresses.join(','),
+          status: active,
+        },
+        'Bearer ' + token
+      );
+      if (response.status !== (id == null ? 201 : 200)) throw Error();
+    } catch (e) {
+      if (e instanceof HttpError && e.status < 500)
+        throw Error(
+          e.status === 422
+            ? 'Check the shop name, callback URLs and IP addresses.'
+            : 'Your account could not save this shop.'
+        );
+      throw Error(
+        'Check the shop list before saving again. The service did not confirm the change.'
+      );
+    }
+  }
+  async invoices(page: number) {
+    const result = z
+      .object({ items: invoiceOrder.array(), lastPage: z.number() })
+      .parse(
+        await this.read('merchant/payment-page/business/get-orders', {
+          page,
+          perPage: 25,
+          dateFrom: 1,
+          orderBy: 'created',
+          orderByDirection: 'desc',
+        })
+      );
+    const local = new Map(this.state.invoices?.map(link => [link.url, link]));
+    return {
+      lastPage: result.lastPage,
+      items: result.items.map((row): Invoice => {
+        const url = new URL(row.order_id, 'https://payment.letknow.com/').href;
+        return {
+          url,
+          expiresAt: (row.createdAt + 7200) * 1000,
+          amount: row.order_amount,
+          currency: row.order_currency_code,
+          attempt: row.store_operation_id || row.order_id,
+          shopName: row.shop_name || local.get(url)?.shopName || '',
+          customer: row.customer_id || local.get(url)?.customer || '',
+          step: row.step,
+          stepLabel: row.step_label ?? '',
+        };
+      }),
+    };
+  }
+  async createInvoice(
+    storeId: number,
+    shopName: string,
+    attemptId: string,
+    amount: string,
+    currency: string,
+    customer: string
+  ): Promise<Invoice> {
+    if (
+      !validInvoiceAmount(amount, currency) ||
+      !customer.trim() ||
+      customer.trim().length > 199
+    )
+      throw Error('Check the amount and customer reference.');
+    const token = await this.token();
+    try {
+      const reply = await request(
+        new URL('/v1/invoices', directory),
+        'POST',
+        {
+          storeId,
+          attempt: attemptId,
+          amount,
+          currency,
+          customerId: customer.trim(),
+        },
+        'Bearer ' + token
+      );
+      if (reply.status !== 200) throw Error();
+      const result = z
+        .object({ orderUrl: z.string(), expiresAt: z.number().positive() })
+        .parse(reply.data);
+      const url = new URL(result.orderUrl);
+      if (url.protocol !== 'https:' || url.username || url.password)
+        throw Error();
+      const link = {
+        url: url.href,
+        expiresAt: result.expiresAt,
+        amount,
+        currency,
+        attempt: attemptId,
+        shopName,
+        customer: customer.trim(),
+        step: 'new',
+        stepLabel: '',
+      };
+      this.state.invoices = [
+        link,
+        ...(this.state.invoices ?? []).filter(
+          item => item.attempt !== attemptId
+        ),
+      ];
+      await save(this.state);
+      return link;
+    } catch (e) {
+      const reasons: Record<string, string> = {
+        shop_ip_denied:
+          "This shop does not allow the payment service's IP address.",
+        merchant_api_disabled: 'API access is disabled for this merchant.',
+        business_account_required:
+          'This shop needs a business account to create payment links.',
+        currency_unavailable: 'Choose another currency.',
+        shop_signature_rejected:
+          'The provider rejected the shop signature. Check the shop settings.',
+      };
+      const statuses: Record<number, string> = {
+        400: 'Check the amount and payment page settings.',
+        422: 'Check the amount and payment page settings.',
+        401: 'Sign in again to create a payment link.',
+        403: 'Check your shop access and payment page settings.',
+        404: 'Check your shop access and payment page settings.',
+        409: 'Check your payment orders before creating another link.',
+        429: 'Too many requests. Try again later.',
+      };
+      throw Error(
+        (e instanceof HttpError &&
+          (reasons[e.reason ?? ''] ?? statuses[e.status])) ||
+          'Could not confirm the payment link. Retry with the same details.'
+      );
+    }
   }
   async cryptoDeposit(currency: string) {
     const row = z
@@ -549,6 +832,7 @@ export class Wallet {
       .parse(await directoryCall('/recipient', { aci })).email;
   }
   async contacts() {
+    requireLinkedDevice();
     const items = window.ConversationController.getAll().filter(
       c =>
         c.get('type') === 'private' &&

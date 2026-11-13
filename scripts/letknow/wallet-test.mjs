@@ -5,6 +5,9 @@ import { mock, test } from 'node:test';
 const replies = [];
 const calls = [];
 let row;
+let registered = true;
+let credentialError;
+const { HTTPError } = await import('../../ts/types/HTTPError.std.ts');
 let account = 'staging-owner';
 globalThis.window = {
   SignalContext: { config: { serverUrl: 'https://chat.stage.letknow.info' } },
@@ -21,23 +24,31 @@ mock.module('../../ts/sql/Client.preload.ts', {
 });
 mock.module('../../ts/textsecure/Storage.preload.ts', {
   namedExports: {
-    itemStorage: { user: { getCheckedAci: () => account } },
+    itemStorage: {
+      get: () => (registered ? '' : undefined),
+      user: { getCheckedAci: () => account },
+    },
   },
 });
 mock.module('../../ts/textsecure/WebAPI.preload.ts', {
   namedExports: {
-    getWalletCredential: async () => 'Basic test',
+    getWalletCredential: async () => {
+      if (credentialError) throw credentialError;
+      return 'Basic test';
+    },
   },
 });
 mock.module('node-fetch', {
   defaultExport: async (url, options) => {
-    calls.push({ path: url.pathname, options });
+    calls.push({ path: url.pathname, query:Object.fromEntries(url.searchParams),options });
     const reply = replies.shift();
     assert.ok(reply, 'unexpected network request');
     if (reply instanceof Error) throw reply;
     return {
       ok: reply.status >= 200 && reply.status < 300,
       status: reply.status,
+      json:async()=>reply.body,
+      arrayBuffer:async()=>Uint8Array.from(reply.bytes??[]).buffer,
       text: async () => (reply.body ? JSON.stringify(reply.body) : ''),
     };
   },
@@ -270,4 +281,99 @@ test('exchange preview is read only and review requests a fresh quote', async ()
     calls.filter(c => c.path.endsWith('exchange/execute')).length,
     0
   );
+});
+
+test('contact lookup distinguishes an unlinked desktop from a directory refusal', async () => {
+  window.ConversationController = {
+    getAll: () => [
+      {
+        get: () => 'private',
+        isBlocked: () => false,
+        getAci: () => 'contact',
+        id: 'chat',
+        getTitle: () => 'Recipient',
+      },
+    ],
+  };
+  const before = calls.length;
+  try {
+    registered = false;
+    await assert.rejects(
+      withWallet(w => w.contacts()),
+      /relink this device/
+    );
+    registered = true;
+    credentialError = new HTTPError('chat rejected device', {
+      code: 401,
+      headers: {},
+    });
+    await assert.rejects(
+      withWallet(w => w.contacts()),
+      /relink this device/
+    );
+    assert.equal(calls.length, before);
+    credentialError = undefined;
+    replies.push({ status: 401 }, ok({ acis: ['contact'] }));
+    await assert.rejects(
+      withWallet(w => w.contacts()),
+      /Wallet service returned HTTP 401/
+    );
+    assert.deepEqual(await withWallet(w => w.contacts()), [
+      { id: 'chat', name: 'Recipient' },
+    ]);
+  } finally {
+    registered = true;
+    credentialError = undefined;
+    delete window.ConversationController;
+  }
+});
+
+test('shop settings accept integer flags and submit one write with the provider field names',async()=>{
+  replies.push(ok({items:[{id:1,name:'Shop',shop_id:'public',status:1}],lastPage:3}));
+  assert.equal((await withWallet(w=>w.shops(2,'Shop'))).items[0].status,true);
+  assert.deepEqual(calls.at(-1).query,{page:'2',perPage:'25',searchQuery:'Shop'});
+  replies.push(ok({name:'Shop',shopKey:'test-only',callbackUrl:'https://example.test/pay',ips:'',status:0}));
+  assert.equal((await withWallet(w=>w.shopSettings(1))).status,false);
+  const settings={name:'Shop',callback:'https://example.test/pay',withdrawal:'',ips:'2001:db8::1, 192.0.2.1',active:true};
+  const start=calls.length;
+  await assert.rejects(withWallet(w=>w.saveShop(1,{...settings,ips:'bad'})),/IP addresses/);
+  replies.push({status:401});
+  await assert.rejects(withWallet(w=>w.saveShop(1,settings)),/could not save/);
+  assert.equal(calls.length,start+1);
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body),{id:1,name:'Shop',callback_url:settings.callback,callback_url_withdraw:null,ips:'2001:db8::1,192.0.2.1',status:true});
+});
+test('invoices reuse the attempt, validate the checkout URL and merge local labels into merchant history',async()=>{
+  const id='cbdc559d-3379-4d4a-8a0c-d929f3965778';
+  const url='https://payment.letknow.com/'+id;
+  const create=()=>withWallet(w=>w.createInvoice(1,'Shop',id,'1.25','USD','Example'));
+  replies.push({status:400,body:{error:'shop_ip_denied'}});
+  await assert.rejects(create(),/IP address/);
+  replies.push(ok({orderUrl:'http://example.test',expiresAt:Date.now()+60000}));
+  await assert.rejects(create(),/Could not confirm/);
+  replies.push(ok({orderUrl:url,expiresAt:Date.now()+60000}));
+  assert.equal((await create()).url,url);
+  assert.equal(calls.at(-1).path,'/v1/invoices');
+  assert.equal(calls.at(-1).options.headers.Authorization,'Bearer fake-access');
+  assert.equal(JSON.parse(calls.at(-1).options.body).attempt,id);
+  replies.push(ok({items:[{order_id:id,createdAt:3600,order_amount:'1.25',order_currency_code:'USD',step:'paid'}],lastPage:2}));
+  const order=(await withWallet(w=>w.invoices(1))).items[0];
+  assert.deepEqual([order.customer,order.shopName,order.step,order.expiresAt],['Example','Shop','paid',10800000]);
+  assert.equal(calls.at(-1).query.dateFrom,'1');
+  assert.equal(replies.length,0);
+});
+test('activity applies server filters, preserves receipt units, and exports binary data',async()=>{
+  const query={dateFrom:1,dateTo:9,states:'pending',types:'SHOP_PAYMENT',clientInfoQuery:'shop'};
+  replies.push(ok({data:[],hasMorePages:false}),ok({count:3}),ok({data:[],hasMorePages:true}));
+  await withWallet(w=>w.merchantActivity(query,2,false,false));
+  assert.equal(calls.at(-1).query.clientInfoQuery,'shop');
+  assert.equal(await withWallet(w=>w.pendingCount()),3);
+  await withWallet(w=>w.merchantActivity(query,1,true,false));
+  assert.deepEqual(calls.at(-1).query,{page:'1',perPage:'50'});
+  replies.push(ok({transactionDetails:{amount:{value:'10'},currencyCode:{value:'EUR'},networkFeeAmount:{value:'0.1'},networkFeeCurrencyCode:{value:'BTC'},empty:{value:null}}}));
+  const detail=await withWallet(w=>w.receipt('abc'));
+  assert.deepEqual({...detail.transactionDetails},{amount:'10 EUR',networkFeeAmount:'0.1 BTC'});
+  replies.push({status:200,bytes:[80,75,0,255]});
+  assert.deepEqual([...await withWallet(w=>w.exportActivity(query,'XLSX'))],[80,75,0,255]);
+  assert.equal(calls.at(-1).path,'/mobile/activities/export-xls');
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body),query);
 });

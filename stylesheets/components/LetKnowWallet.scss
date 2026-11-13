@@ -203,7 +203,11 @@
     border-radius: 24px;
     border: 0;
   }
-  button.primary:hover {
+  button.primary[aria-busy='true'] {
+    opacity: 1;
+    cursor: progress;
+  }
+  button.primary:hover:enabled {
     filter: brightness(0.94);
   }
   :is(input, button):focus-visible {
@@ -781,15 +785,24 @@
   .wk-swap {
     justify-self: center;
     z-index: 1;
-    margin: -7px 0;
-    background: var(--wk-purple);
-    color: white;
+    margin: -10px 0;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 3px solid var(--wk-canvas);
+    border-radius: 50%;
     display: grid;
     place-items: center;
-    width: 40px;
-    height: 40px;
-    padding: 8px;
-    border: 3px solid var(--wk-canvas);
+    color: var(--wk-accent);
+    background: var(--wk-card);
+    .wk-icon {
+      width: 20px;
+      height: 20px;
+    }
+    &:hover:enabled {
+      background: var(--wk-purple);
+      color: white;
+    }
   }
   .wk-offline,
   > fieldset > .wk-result {
@@ -919,7 +932,8 @@
     text-align: center;
     h2 {
       flex: 1;
-      margin-inline-end: 36px;
+      margin: 0;
+      text-align: start;
     }
     button {
       padding: 4px;
@@ -927,6 +941,68 @@
       height: 36px;
       background: var(--wk-canvas);
       font-size: 22px;
+    }
+  }
+  .wk-sheet[data-picker] {
+    overflow: hidden;
+    height: min(70dvh, 500px);
+    &[data-picker='contact'] {
+      height: min(65dvh, 360px);
+    }
+    .wk-sheet-body {
+      box-sizing: border-box;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wk-sheet-title,
+    .wk-field,
+    .wk-segments,
+    .wk-email-instead {
+      flex: none;
+    }
+    .wk-picker-results {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      scrollbar-gutter: stable;
+      overscroll-behavior: contain;
+    }
+    .wk-picker-empty {
+      min-height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 12px;
+      text-align: center;
+      p {
+        margin: 0;
+        color: var(--wk-muted);
+      }
+    }
+    .wk-contact-row {
+      justify-content: start;
+      gap: 12px;
+      b {
+        overflow-wrap: anywhere;
+      }
+    }
+    .wk-initials {
+      flex: none;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      width: 34px;
+      height: 34px;
+      background: var(--wk-field, var(--wk-canvas));
+      color: var(--wk-accent);
+    }
+    .wk-email-instead {
+      min-height: 42px;
+      background: var(--wk-canvas);
     }
   }
   .wk-picker-row {
@@ -967,16 +1043,6 @@
   .wk-asset-loading {
     padding: 12px;
     border-radius: 26px;
-  }
-  .wk-spin {
-    display: inline-block;
-    width: 18px;
-    height: 18px;
-    vertical-align: middle;
-    margin-inline-start: 8px;
-    background: currentColor;
-    mask: url('../images/icons/v3/refresh/refresh.svg') center/contain no-repeat;
-    animation: wallet-rotate 1s linear infinite;
   }
   .wk-deposit-code {
     display: grid;
@@ -1230,6 +1296,44 @@
     opacity: 0.85;
   }
 }
+.letknow-wallet .wk-spin {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  flex: none;
+  box-sizing: border-box;
+  vertical-align: -0.12em;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: wallet-rotate 0.75s linear infinite;
+}
+.letknow-wallet button .wk-spin {
+  margin-inline-end: 0.5em;
+}
+.letknow-wallet button[aria-busy='true'] {
+  cursor: progress;
+}
+@media (prefers-reduced-motion: reduce) {
+  .letknow-wallet .wk-spin {
+    animation: none;
+  }
+}
+.wk-chat-dismiss {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 12px 0;
+  button {
+    border: 0;
+    border-radius: 50%;
+    background: var(--axo-color-fill-secondary);
+    color: inherit;
+    width: 36px;
+    height: 36px;
+    font-size: 22px;
+    cursor: pointer;
+  }
+}
 @keyframes wallet-rotate {
   to {
     transform: rotate(360deg);
@@ -1243,5 +1347,72 @@
   to {
     opacity: 1;
     filter: blur(0);
+  }
+}
+
+.letknow-wallet.wallet-android {
+  .wk-wallet-nav .wk-segments {
+    width: 100%;
+  }
+  .wk-wallet-nav button {
+    flex: 1;
+  }
+  .wk-merchant-form {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+    margin: 0;
+    padding: 12px 0 0;
+    border: 0;
+  }
+  .wk-merchant-form label:has(select) {
+    display: grid;
+    gap: 6px;
+  }
+  .wk-merchant-form select {
+    min-height: 42px;
+    width: 100%;
+    padding: 6px 12px;
+    border-radius: 12px;
+    color: var(--wk-ink);
+    background: var(--wk-canvas);
+  }
+  .wk-merchant-form code,
+  .wk-merchant-form dd {
+    user-select: text;
+    overflow-wrap: anywhere;
+  }
+  .wk-merchant-form dl > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 6px 0;
+  }
+  .wk-merchant-form dd {
+    text-align: end;
+  }
+  .wk-merchant-form .wk-receipt-summary {
+    background: var(--wk-purple);
+    color: white;
+  }
+  .wk-receipt-summary small {
+    color: inherit;
+  }
+  .wk-merchant .wk-tools {
+    flex-wrap: wrap;
+  }
+  .wk-merchant .wk-field {
+    flex: 1;
+    min-width: 150px;
+  }
+  .wk-merchant .wk-segments {
+    flex-wrap: wrap;
+    border-radius: 18px;
+  }
+  .wk-merchant .wk-invoice-detail {
+    display: grid;
+    text-align: start;
+    gap: 4px;
+    background: transparent;
   }
 }

@@ -65,7 +65,7 @@ export function App({
       <div className="app-loading-screen app-loading-screen--before-app-load">
         <TitlebarDragArea />
 
-        <div className="module-splash-screen__logo module-splash-screen__logo--128" />
+        <div className="app-loading-screen__logo" />
         <div className="dot-container">
           <span className="dot" />
           <span className="dot" />

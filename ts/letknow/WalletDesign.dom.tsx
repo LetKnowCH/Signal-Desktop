@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ComponentProps, ReactNode } from 'react';
+import { brandDepositQr } from './brandDepositQr.dom.ts';
 import type { Portfolio, Review } from './Wallet.preload.ts';
 
 export const walletActions = [
@@ -15,6 +16,7 @@ const icons = {
   Deposit: 'wallet_deposit',
   Withdraw: 'wallet_withdraw',
   Exchange: 'wallet_exchange',
+  swap: 'wallet_swap_vertical',
   Send: 'wallet_send',
   options: 'wallet_filter',
   hide: 'wallet_eye_off',
@@ -128,6 +130,20 @@ export function DepositCode({
   const [state, setState] = useState<
     'loading' | 'revealing' | 'ready' | 'error'
   >('loading');
+  const [image, setImage] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    if (src) {
+      void brandDepositQr(src)
+        .catch(() => src)
+        .then(result => {
+          if (active) setImage(result);
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [src]);
   useEffect(() => {
     if (state !== 'revealing') return;
     const timer = setTimeout(() => setState('ready'), 500);
@@ -153,10 +169,10 @@ export function DepositCode({
             alt=""
           />
         )}
-        {src && (
+        {image && (
           <img
             className="wk-qr"
-            src={src}
+            src={image}
             data-ready={ready || state === 'revealing'}
             alt="Deposit address QR code"
             onLoad={() =>
@@ -246,7 +262,11 @@ export function WalletSheet({
   title,
   close,
   children,
+  picker,
+  dismissible = true,
 }: {
+  dismissible?: boolean;
+  picker?: 'currency' | 'contact';
   title: string;
   close: () => void;
   children: ReactNode;
@@ -260,19 +280,28 @@ export function WalletSheet({
   return (
     <dialog
       className="wk-sheet"
+      data-picker={picker}
       ref={dialog}
       aria-labelledby={id}
-      onCancel={close}
+      onCancel={e => {
+        e.preventDefault();
+        if (dismissible) close();
+      }}
       onClick={e => {
-        if (e.target === dialog.current) close();
+        if (dismissible && e.target === dialog.current) close();
       }}
     >
       <div className="wk-sheet-body">
         <div className="wk-sheet-title">
-          <button type="button" aria-label="Close" onClick={close}>
+          <h2 id={id}>{title}</h2>
+          <button
+            type="button"
+            aria-label="Close"
+            disabled={!dismissible}
+            onClick={close}
+          >
             ×
           </button>
-          <h2 id={id}>{title}</h2>
         </div>
         {children}
       </div>

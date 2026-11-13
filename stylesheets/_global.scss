@@ -115,6 +115,13 @@ button:not(:disabled, [aria-disabled='true']) {
   align-items: center;
   justify-content: center;
 
+  &__logo {
+    width: 128px;
+    height: 128px;
+    margin-block: 24px;
+    background: url('../build/icons/png/512x512.png') center / contain no-repeat;
+  }
+
   .dot-container {
     display: flex;
     gap: 7px;

@@ -4231,6 +4231,14 @@ export async function getAttachmentFromBackupTier({
   });
 }
 
+function getAttachmentCertificateAuthority(url: string): string | undefined {
+  // The staging attachment CDN uses a publicly trusted certificate.
+  if (new URL(url).origin === 'https://cdn3-stage.letknow.info') {
+    return undefined;
+  }
+  return certificateAuthority;
+}
+
 function getCheckedCdnUrl(cdnNumber: number, cdnPath: string) {
   const baseUrl = cdnUrlObject[cdnNumber] ?? cdnUrlObject['0'];
   const { origin: expectedOrigin } = new URL(baseUrl);
@@ -4250,7 +4258,7 @@ async function _getAttachmentHeaders({
   const fullCdnUrl = getCheckedCdnUrl(cdnNumber, cdnPath);
   const response = await _outerAjax(fullCdnUrl, {
     headers,
-    certificateAuthority,
+    certificateAuthority: getAttachmentCertificateAuthority(fullCdnUrl),
     proxyUrl,
     responseType: 'raw',
     timeout: DEFAULT_TIMEOUT,
@@ -4294,7 +4302,7 @@ async function _getAttachment({
 
     streamWithDetails = await _outerAjax(fullCdnUrl, {
       headers: targetHeaders,
-      certificateAuthority,
+      certificateAuthority: getAttachmentCertificateAuthority(fullCdnUrl),
       disableRetries: options?.disableRetries,
       proxyUrl,
       responseType: 'streamwithdetails',

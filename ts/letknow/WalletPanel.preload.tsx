@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import QR from 'qrcode-generator';
 import { useEffect, useId, useRef, useState } from 'react';
 
 import {
@@ -6,6 +7,7 @@ import {
   convertSendAmount,
   exceedsWalletBalance,
   Wallet,
+  WalletDeviceLinkError,
   withWallet,
 } from './Wallet.preload.ts';
 import {
@@ -24,7 +26,13 @@ import {
   walletActions as actions,
 } from './WalletDesign.dom.tsx';
 import type { WalletAction } from './WalletDesign.dom.tsx';
-import type { Activity, Review } from './Wallet.preload.ts';
+import { MerchantInvoices } from './MerchantInvoices.preload.tsx';
+import { MerchantShops } from './MerchantShops.preload.tsx';
+import {
+  MerchantActivity,
+  CachedHistory,
+} from './MerchantActivity.preload.tsx';
+import type { Review } from './Wallet.preload.ts';
 
 type Page =
   | 'Wallets'
@@ -35,12 +43,15 @@ type Page =
   | 'Exchange'
   | 'Activity'
   | 'Account'
-  | 'Shops';
+  | 'Shops'
+  | 'Invoices';
 
 type WalletWork =
+  | 'sign-in'
   | 'read'
   | 'action'
   | 'contacts'
+  | 'more'
   | 'link'
   | 'reconnect'
   | 'prepare'
@@ -81,6 +92,21 @@ async function scanImage(file: File) {
     bitmap.close();
   }
 }
+function TagCode({ tag }: { tag: string }) {
+  const qr = QR(0, 'M');
+  qr.addData(tag);
+  qr.make();
+  return (
+    <div className="wk-deposit-code">
+      <img
+        className="wk-qr"
+        alt="Destination tag QR code"
+        src={qr.createDataURL(6)}
+      />
+      <p>{tag}</p>
+    </div>
+  );
+}
 export function WalletPanel({
   chatId,
   close,
@@ -91,8 +117,9 @@ export function WalletPanel({
   const [page, setPage] = useState<Page>(chatId ? 'Send' : 'Wallets');
   const [view, setView] = useState<ReturnType<Wallet['view']>>();
   const [work, setWork] = useState<WalletWork>();
-  const [failedWork, setFailedWork] = useState<WalletWork>();
+  const [failedWork, setFailedWork] = useState<WalletWork | 'relink'>();
   const busy = work != null;
+  const signingIn = work === 'sign-in';
   const reading = work === 'read';
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
@@ -114,10 +141,8 @@ export function WalletPanel({
   const [filter, setFilter] = useState('Crypto');
   const [origin, setOrigin] = useState<string>();
   const [picker, setPicker] = useState<'from' | 'to'>();
-  const [detailOptions, setDetailOptions] = useState(false);
   const [funded, setFunded] = useState(false);
   const [fiatInput, setFiatInput] = useState(false);
-  const [historyType, setHistoryType] = useState('');
   const [pickerFilter, setPickerFilter] = useState('All');
   const [amount, setAmount] = useState('');
   const [loginEmail, setLoginEmail] = useState('');
@@ -130,6 +155,7 @@ export function WalletPanel({
   const [otp, setOtp] = useState('');
   const [target, setTarget] = useState('');
   const [address, setAddress] = useState('');
+  const [depositTag, setDepositTag] = useState('');
   const [tag, setTag] = useState('');
   const [comment, setComment] = useState('');
   const [terms, setTerms] = useState('');
@@ -138,18 +164,13 @@ export function WalletPanel({
   const [contacts, setContacts] = useState<
     Awaited<ReturnType<Wallet['contacts']>>
   >([]);
-  const [shops, setShops] = useState<string[]>([]);
   const [deposit, setDeposit] =
     useState<Awaited<ReturnType<Wallet['cryptoDeposit']>>>();
   const [banks, setBanks] = useState<Awaited<ReturnType<Wallet['banks']>>>();
   const [bank, setBank] = useState('');
   const [pairs, setPairs] = useState<Awaited<ReturnType<Wallet['pairs']>>>([]);
   const [review, setReview] = useState<Review>();
-  const [historyPage, setHistoryPage] = useState(1);
-  const [more, setMore] = useState(false);
   const [signout, setSignout] = useState(false);
-  const [days, setDays] = useState(30);
-  const [periodHistory, setPeriodHistory] = useState<Activity[]>([]);
   const [contactQuery, setContactQuery] = useState('');
   const [contactSheet, setContactSheet] = useState(false);
   const [originalUnits, setOriginalUnits] = useState<string>();
@@ -165,7 +186,11 @@ export function WalletPanel({
   const requestId = useRef(0);
   const activeWork = useRef<WalletWork | undefined>(undefined);
   function cancelRead() {
-    if (activeWork.current === 'read' || activeWork.current === 'contacts') {
+    if (
+      activeWork.current === 'read' ||
+      activeWork.current === 'contacts' ||
+      activeWork.current === 'more'
+    ) {
       requestId.current++;
       activeWork.current = undefined;
       setWork(undefined);
@@ -175,6 +200,7 @@ export function WalletPanel({
     if (
       activeWork.current &&
       activeWork.current !== 'read' &&
+      activeWork.current !== 'more' &&
       activeWork.current !== 'contacts'
     )
       return;
@@ -197,7 +223,11 @@ export function WalletPanel({
         });
       } catch (e) {
         if (current()) {
-          setFailedWork(kind);
+          setFailedWork(
+            kind === 'contacts' && e instanceof WalletDeviceLinkError
+              ? 'relink'
+              : kind
+          );
           setError(
             e instanceof Error && e.name !== 'ZodError'
               ? e.message
@@ -230,7 +260,7 @@ export function WalletPanel({
   const selected = currency || balances[0]?.currency || assets[0]?.code || '';
   const current = assets.find(a => a.code === selected);
   const balance = balances.find(b => b.currency === selected);
-  const history = view?.history ?? [];
+
   const validAmount =
     /^\d{1,40}(?:\.\d{1,18})?$/.test(amount) && /[1-9]/.test(amount);
   const insufficient =
@@ -349,43 +379,27 @@ export function WalletPanel({
       : fiatInput
         ? price?.withdraw?.cryptoAmount
         : price?.withdraw?.fiatAmount;
-  async function loadPeriod(w: Wallet, period: number, pageNumber = 1) {
+  function accessMerchant<T>(fn: (wallet: Wallet) => Promise<T>): Promise<T> {
     const id = requestId.current;
-    if (pageNumber === 1) setPeriodHistory([]);
-    setDays(period);
-    setHistoryPage(pageNumber);
-    if (period === 30) {
-      const hasMore = await w.activity(pageNumber);
-      if (id === requestId.current) setMore(hasMore);
-      return;
-    }
-    const result = await w.activityPage(pageNumber, period);
-    if (id !== requestId.current) return;
-    setPeriodHistory(prev =>
-      pageNumber === 1
-        ? result.data
-        : [
-            ...new Map(
-              [...prev, ...result.data].map(row => [row.operationId, row])
-            ).values(),
-          ]
+    const task = walletTask.current.then(() => {
+      if (id !== requestId.current) throw Error('The wallet screen changed.');
+      return withWallet(async w => {
+        try {
+          return await fn(w);
+        } finally {
+          if (id === requestId.current) setView(w.view());
+        }
+      });
+    });
+    walletTask.current = task.then(
+      () => undefined,
+      () => undefined
     );
-    setMore(result.hasMorePages);
+    return task;
   }
   async function loadPage(w: Wallet, p: Page, c: string) {
     const id = requestId.current;
-    if (offline) {
-      setDays(30);
-      setMore(false);
-      return;
-    }
-    if (p === 'Activity' || p === 'Asset') {
-      await loadPeriod(w, 30);
-    }
-    if (p === 'Shops') {
-      const result = await w.shops();
-      if (id === requestId.current) setShops(result);
-    }
+    if (offline) return;
     if (p === 'Exchange') {
       const list = await w.pairs();
       if (id !== requestId.current) return;
@@ -410,6 +424,18 @@ export function WalletPanel({
       }
     }
   }
+  const recipientEmailField = useRef<HTMLInputElement>(null);
+  function enterRecipientEmail() {
+    setContact('');
+    closeContactSheet();
+    requestAnimationFrame(() => recipientEmailField.current?.focus());
+  }
+  function closeContactSheet() {
+    cancelRead();
+    setContactSheet(false);
+    setFailedWork(undefined);
+    setError('');
+  }
   function loadContacts() {
     run(async w => {
       const id = requestId.current;
@@ -419,6 +445,7 @@ export function WalletPanel({
   }
   function go(p: Page, c = selected) {
     cancelRead();
+    requestId.current++;
     if (actions.some(a => a === p) && (page === 'Wallets' || page === 'Asset'))
       setOrigin(page === 'Asset' ? selected : undefined);
     setPicker(undefined);
@@ -427,12 +454,13 @@ export function WalletPanel({
     setOriginalUnits(undefined);
     setFiatInput(false);
     setContactSheet(false);
-    setHistoryType('');
+
     setPage(p);
     setCurrency(c);
     setReview(undefined);
     setAmount('');
     setDeposit(undefined);
+    setDepositTag('');
     setBanks(undefined);
     setBank('');
     setEmail('');
@@ -445,12 +473,21 @@ export function WalletPanel({
     setTerms('');
     setAgree(false);
     setSignout(false);
-    setMore(false);
-    setShops([]);
+
     setPairs([]);
     setTarget('');
-    if (p === 'Send' || p === 'Wallets' || p === 'Account' || offline) {
-      setDays(30);
+    if (
+      [
+        'Send',
+        'Wallets',
+        'Account',
+        'Asset',
+        'Activity',
+        'Invoices',
+        'Shops',
+      ].includes(p) ||
+      offline
+    ) {
       setError('');
       setFailedWork(undefined);
       setNote('');
@@ -620,6 +657,15 @@ export function WalletPanel({
           pairs.some(q => q.from === selected && q.to === a.code)
         )
       : assetChoices;
+  const visiblePickerAssets = pickerAssets.filter(
+    a =>
+      pickerFilter === 'All' ||
+      (pickerFilter === 'Fiat'
+        ? a.isFiat
+        : pickerFilter === 'Crypto'
+          ? a.isCrypto
+          : a.code.startsWith(pickerFilter))
+  );
   const chooseAsset = (c: string) => {
     if (picker === 'to') {
       setAmount('');
@@ -668,101 +714,20 @@ export function WalletPanel({
       )}
     </button>
   );
-  function historyRows(single: boolean) {
-    const group = (type: string) =>
-      type.includes('DEPOSIT')
-        ? 'Deposit'
-        : type.includes('WITHDRAW') || type === 'SELL_CRYPTO_TO_BANK'
-          ? 'Withdrawal'
-          : type.includes('BY_WALLET')
-            ? 'Exchange'
-            : type.includes('_USER')
-              ? 'Send'
-              : type;
-    const entries = (single && days !== 30 ? periodHistory : history).filter(
-      h =>
-        (!single ||
-          [h.currencyCode, h.baseCurrencyCode, h.quotedCurrencyCode].includes(
-            selected
-          )) &&
-        (!historyType || group(h.operationType) === historyType)
-    );
-    return (
-      <div className="wk-list">
-        <div className="wk-tools">
-          <h2>{single ? 'Wallet activity' : 'Last 30 days'}</h2>
-          {single && (
-            <button
-              className="wk-round"
-              disabled={offline}
-              aria-label="Activity options"
-              onClick={() => setDetailOptions(true)}
-            >
-              <WalletIcon name="options" />
-            </button>
-          )}
-        </div>
-        <Segments
-          choices={['All', 'Deposit', 'Withdrawal', 'Exchange', 'Send']}
-          selected={historyType || 'All'}
-          onSelect={v => setHistoryType(v === 'All' ? '' : v)}
-          label="Transaction type"
-        />
-        {entries.map(h => (
-          <div className="wk-card wk-history" key={h.operationId}>
-            <div>
-              <b>{h.operationType.toLowerCase().replaceAll('_', ' ')}</b>
-              <small>{h.status === 'success' ? 'Done' : h.status}</small>
-            </div>
-            <strong>
-              {hidden
-                ? '••••'
-                : [
-                    [h.amount, h.currencyCode],
-                    [h.baseAmount, h.baseCurrencyCode],
-                    [h.quotedAmount, h.quotedCurrencyCode],
-                  ]
-                    .filter(([n, c]) => n != null && c)
-                    .map(([n, c]) => amountText(n) + ' ' + c)
-                    .join(' / ')}
-            </strong>
-            <small>{date(h.createdAt * 1000)}</small>
-          </div>
-        ))}
-        {reading && (
-          <div className="wk-card wk-history">
-            <div>
-              <b>
-                <LoadingText sample="Deposit Crypto" label="Loading activity" />
-              </b>
-              <small>
-                <LoadingText sample="Done" />
-              </small>
-            </div>
-            <strong>
-              <LoadingText sample={'0.000000 ' + (single ? selected : 'EUR')} />
-            </strong>
-            <small>
-              <LoadingText sample={date(0)} />
-            </small>
-          </div>
-        )}
-        {!entries.length && !busy && !error && (
-          <p>No matching activity in the last {single ? days : 30} days.</p>
-        )}
-        {view?.historyAt && <small>Saved {date(view.historyAt)}</small>}
-        {more && (
-          <button
-            onClick={() =>
-              void run(async w => {
-                await loadPeriod(w, single ? days : 30, historyPage + 1);
-              }, 'read')
-            }
-          >
-            Load more activity
-          </button>
-        )}
-      </div>
+  function historyRows(currencyCode?: string) {
+    return offline ? (
+      <CachedHistory
+        items={view?.history ?? []}
+        hidden={hidden}
+        currency={currencyCode}
+      />
+    ) : (
+      <MerchantActivity
+        key={currencyCode ?? 'all'}
+        access={accessMerchant}
+        hidden={hidden}
+        currency={currencyCode}
+      />
     );
   }
   const profile =
@@ -796,12 +761,6 @@ export function WalletPanel({
   const filteredContacts = contacts.filter(c =>
     c.name.toLocaleLowerCase().includes(contactQuery.trim().toLocaleLowerCase())
   );
-  const operationName =
-    page === 'Withdraw'
-      ? 'withdrawal'
-      : page === 'Send'
-        ? 'transfer'
-        : page.toLowerCase();
   const signedOut = view != null && !view.signedIn;
   return (
     <section
@@ -813,13 +772,6 @@ export function WalletPanel({
       }
       aria-label="LetKnow wallet"
     >
-      {signedOut && close && (
-        <header>
-          <button type="button" onClick={close}>
-            Close
-          </button>
-        </header>
-      )}
       <fieldset
         disabled={
           busy &&
@@ -846,20 +798,22 @@ export function WalletPanel({
               </h1>
             </div>
           )}
-        {view?.signedIn && ['Activity', 'Shops'].includes(page) && (
-          <div className="wk-inset">
-            <Segments
-              choices={
-                offline
-                  ? ['Wallets', 'Activity']
-                  : ['Wallets', 'Shops', 'Activity']
-              }
-              selected={page}
-              label="Wallet sections"
-              onSelect={v => go(v as Page)}
-            />
-          </div>
-        )}
+        {view?.signedIn &&
+          !chatId &&
+          !view.outcome &&
+          ['Wallets', 'Invoices', 'Shops', 'Activity'].includes(page) && (
+            <nav
+              className="wk-inset wk-wallet-nav"
+              aria-label="Wallet sections"
+            >
+              <Segments
+                choices={['Wallets', 'Invoices', 'Shops', 'Activity']}
+                selected={page}
+                label="Wallet sections"
+                onSelect={v => go(v as Page)}
+              />
+            </nav>
+          )}
         {!contactSheet && !signedOut && error && page !== 'Wallets' && (
           <p role="alert">{error}</p>
         )}
@@ -868,16 +822,6 @@ export function WalletPanel({
         {!view && !error && (
           <p role="status">
             <WalletSpinner /> Opening wallet…
-          </p>
-        )}
-        {(work === 'prepare' || work === 'submit' || work === 'code') && (
-          <p role="status">
-            <WalletSpinner />{' '}
-            {work === 'code'
-              ? 'Requesting verification code…'
-              : (work === 'submit' ? 'Submitting ' : 'Preparing ') +
-                operationName +
-                '…'}
           </p>
         )}
         {failedWork === 'read' && error && page !== 'Wallets' && !offline && (
@@ -910,6 +854,7 @@ export function WalletPanel({
                     : acknowledgeResult()
                 }
               >
+                {work === 'action' && <WalletSpinner />}
                 {view.outcome.startsWith('Result unknown')
                   ? 'I checked transaction history'
                   : 'Done'}
@@ -952,7 +897,7 @@ export function WalletPanel({
                 setPassword('');
                 setShowPassword(false);
                 await afterLogin(w);
-              });
+              }, 'sign-in');
             }}
           >
             <img
@@ -1038,8 +983,10 @@ export function WalletPanel({
                     : !loginEmail.trim() || !password
                 }
                 aria-live="polite"
+                aria-busy={signingIn}
               >
-                {busy
+                {signingIn && <WalletSpinner />}
+                {signingIn
                   ? view.challenge
                     ? 'Verifying…'
                     : 'Signing in…'
@@ -1169,70 +1116,34 @@ export function WalletPanel({
                     }
                   />
                 </div>
-                {historyRows(true)}
-                {detailOptions && (
-                  <WalletSheet
-                    title="Activity options"
-                    close={() => setDetailOptions(false)}
+                <div className="wk-inset wk-tools">
+                  <button
+                    onClick={() => setReport(report === 'EUR' ? 'USD' : 'EUR')}
                   >
-                    {[7, 30, 90].map(n => (
-                      <button
-                        key={n}
-                        className="wk-choice"
-                        aria-pressed={days === n}
-                        onClick={() => {
-                          setDetailOptions(false);
-                          void run(w => loadPeriod(w, n), 'read');
-                        }}
-                      >
-                        Last {n} days
-                      </button>
-                    ))}
-                    <button
-                      className="wk-choice"
-                      onClick={() => {
-                        setReport(report === 'EUR' ? 'USD' : 'EUR');
-                        setDetailOptions(false);
-                      }}
-                    >
-                      Show balance in {report === 'EUR' ? 'USD' : 'EUR'}
-                    </button>
-                    <button
-                      className="wk-choice"
-                      onClick={() => {
-                        setDetailOptions(false);
-                        void run(async w => {
-                          const id = requestId.current;
-                          await refreshPortfolio(w);
-                          if (id === requestId.current)
-                            await loadPage(w, 'Asset', selected);
-                        }, 'read');
-                      }}
-                    >
+                    Show balance in {report === 'EUR' ? 'USD' : 'EUR'}
+                  </button>
+                  {!offline && (
+                    <button onClick={() => void run(refreshPortfolio, 'read')}>
                       Refresh wallet
                     </button>
-                  </WalletSheet>
-                )}
+                  )}
+                </div>
+                {historyRows(selected)}
               </>
             )}
-            {page === 'Activity' && historyRows(false)}
-            {page === 'Shops' && (
-              <div className="wk-list">
-                {reading ? (
-                  <div className="wk-card">
-                    <LoadingText label="Loading shops" sample="Shop name" />
-                  </div>
-                ) : shops.length ? (
-                  shops.map((s, i) => (
-                    <div className="wk-card" key={s + i}>
-                      {s}
-                    </div>
-                  ))
-                ) : (
-                  !error && <p>No shops on this account.</p>
-                )}
-              </div>
-            )}
+            {page === 'Activity' && historyRows()}
+            {page === 'Invoices' &&
+              (offline ? (
+                <p className="wk-inset">Reconnect to create a payment link.</p>
+              ) : (
+                <MerchantInvoices access={accessMerchant} />
+              ))}
+            {page === 'Shops' &&
+              (offline ? (
+                <p className="wk-inset">Reconnect to view your shops.</p>
+              ) : (
+                <MerchantShops access={accessMerchant} />
+              ))}
             {page === 'Account' && (
               <div className="wk-list">
                 <div className="wk-card wk-account">
@@ -1284,15 +1195,17 @@ export function WalletPanel({
                     <div className="wk-footer">
                       <button onClick={() => setSignout(false)}>Cancel</button>
                       <button
+                        disabled={busy}
+                        aria-busy={work === 'action'}
                         onClick={() => {
-                          setSignout(false);
                           void run(async w => {
                             await w.logout();
+                            setSignout(false);
                             setPage('Wallets');
                           });
                         }}
                       >
-                        Sign out
+                        {work === 'action' && <WalletSpinner />}Sign out
                       </button>
                     </div>
                   </WalletSheet>
@@ -1365,7 +1278,7 @@ export function WalletPanel({
                   (deposit || reading) && (
                     <div className="wk-card wk-deposit-card">
                       <DepositCode
-                        key={selected}
+                        key={selected + (deposit?.qrCodeSvgBase64 ?? '')}
                         pending={reading && !deposit}
                         src={
                           deposit
@@ -1373,6 +1286,14 @@ export function WalletPanel({
                             : undefined
                         }
                       />
+                      {depositTag && (
+                        <WalletSheet
+                          title="Destination tag"
+                          close={() => setDepositTag('')}
+                        >
+                          <TagCode tag={depositTag} />
+                        </WalletSheet>
+                      )}
                       {!deposit && (
                         <div className="wk-bank-field">
                           <b>Wallet address</b>
@@ -1387,10 +1308,8 @@ export function WalletPanel({
                       {(
                         [
                           ['Wallet address', deposit?.address],
-                          [
-                            'Destination tag',
-                            deposit?.destinationTag ?? deposit?.address2,
-                          ],
+                          ['Secondary address', deposit?.address2],
+                          ['Destination tag', deposit?.destinationTag],
                           ['Network', deposit?.network],
                         ] as const
                       ).map(
@@ -1411,6 +1330,17 @@ export function WalletPanel({
                                 </button>
                               </div>
                               <span>{value}</span>
+                              {label === 'Destination tag' && (
+                                <>
+                                  <small>
+                                    Include this tag so the deposit reaches your
+                                    wallet.
+                                  </small>
+                                  <button onClick={() => setDepositTag(value)}>
+                                    Show destination tag QR code
+                                  </button>
+                                </>
+                              )}
                             </div>
                           )
                       )}
@@ -1483,6 +1413,7 @@ export function WalletPanel({
                         type="email"
                         required
                         label="Recipient email"
+                        ref={recipientEmailField}
                         hint="Enter an email address"
                         value={email}
                         onValueChange={setEmail}
@@ -1492,62 +1423,87 @@ export function WalletPanel({
                     {contactSheet && (
                       <WalletSheet
                         title="Select contact"
-                        close={() => {
-                          cancelRead();
-                          setContactSheet(false);
-                        }}
+                        picker="contact"
+                        close={closeContactSheet}
                       >
                         {contacts.length > 0 && (
                           <WalletTextField
                             label="Search contacts"
+                            hint="Search by name"
                             value={contactQuery}
                             onValueChange={setContactQuery}
                           />
                         )}
-                        {work === 'contacts' ? (
-                          [0, 1, 2].map(i => (
-                            <div className="wk-sheet-loading" key={i}>
-                              <LoadingText
-                                label={
-                                  i === 0
-                                    ? 'Loading wallet contacts'
-                                    : undefined
-                                }
-                                sample="Contact name"
-                              />
+                        <div className="wk-picker-results" key={contactQuery}>
+                          {work === 'contacts' ? (
+                            [0, 1, 2].map(i => (
+                              <div className="wk-sheet-loading" key={i}>
+                                <LoadingText
+                                  label={
+                                    i === 0
+                                      ? 'Loading wallet contacts'
+                                      : undefined
+                                  }
+                                  sample="Contact name"
+                                />
+                              </div>
+                            ))
+                          ) : failedWork === 'contacts' ||
+                            failedWork === 'relink' ? (
+                            <div className="wk-picker-empty">
+                              <b>Contacts unavailable</b>
+                              <p role="alert">{error}</p>
+                              {failedWork === 'contacts' && (
+                                <button type="button" onClick={loadContacts}>
+                                  Try again
+                                </button>
+                              )}
                             </div>
-                          ))
-                        ) : failedWork === 'contacts' && error ? (
-                          <>
-                            <p role="alert">{error}</p>
-                            <button
-                              type="button"
-                              onClick={() => loadContacts()}
-                            >
-                              Try again
-                            </button>
-                          </>
-                        ) : filteredContacts.length ? (
-                          filteredContacts.map(c => (
-                            <button
-                              type="button"
-                              key={c.id}
-                              className="wk-choice"
-                              onClick={() => {
-                                setContact(c.id);
-                                setContactSheet(false);
-                              }}
-                            >
-                              {c.name}
-                            </button>
-                          ))
-                        ) : (
-                          <p>
-                            {contacts.length
-                              ? 'No matching contacts.'
-                              : 'No linked contacts available.'}
-                          </p>
-                        )}
+                          ) : filteredContacts.length ? (
+                            filteredContacts.map(c => (
+                              <button
+                                type="button"
+                                key={c.id}
+                                className="wk-choice wk-contact-row"
+                                aria-pressed={contact === c.id}
+                                onClick={() => {
+                                  setContact(c.id);
+                                  closeContactSheet();
+                                }}
+                              >
+                                <span
+                                  className="wk-initials"
+                                  aria-hidden="true"
+                                >
+                                  {Array.from(
+                                    c.name.trim()
+                                  )[0]?.toLocaleUpperCase() ?? '?'}
+                                </span>
+                                <b>{c.name}</b>
+                              </button>
+                            ))
+                          ) : (
+                            <div className="wk-picker-empty">
+                              <b>
+                                {contacts.length
+                                  ? 'No matches'
+                                  : 'No wallet contacts yet'}
+                              </b>
+                              <p>
+                                {contacts.length
+                                  ? 'Try another name.'
+                                  : 'Contacts who link their LetKnow wallet appear here.'}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          className="wk-email-instead"
+                          type="button"
+                          onClick={enterRecipientEmail}
+                        >
+                          Enter recipient email
+                        </button>
                       </WalletSheet>
                     )}
                   </div>
@@ -1611,7 +1567,7 @@ export function WalletPanel({
                         setAmount('');
                       }}
                     >
-                      <WalletIcon name="Exchange" />
+                      <WalletIcon name="swap" />
                     </button>
                     <div className="wk-card">
                       <b>You receive</b>
@@ -1853,6 +1809,7 @@ export function WalletPanel({
                   {(page !== 'Deposit' || current?.isFiat) && (
                     <button
                       className="primary"
+                      aria-busy={work === 'prepare'}
                       disabled={
                         busy ||
                         Boolean(view.outcome) ||
@@ -1868,6 +1825,7 @@ export function WalletPanel({
                         (page === 'Exchange' && !price?.exchange)
                       }
                     >
+                      {work === 'prepare' && <WalletSpinner />}
                       {page === 'Deposit'
                         ? 'Continue'
                         : page === 'Send'
@@ -1881,6 +1839,7 @@ export function WalletPanel({
                 {picker && (
                   <WalletSheet
                     title="Select currency"
+                    picker="currency"
                     close={() => setPicker(undefined)}
                   >
                     <Segments
@@ -1889,17 +1848,14 @@ export function WalletPanel({
                       selected={pickerFilter}
                       onSelect={setPickerFilter}
                     />
-                    {pickerAssets
-                      .filter(
-                        a =>
-                          pickerFilter === 'All' ||
-                          (pickerFilter === 'Fiat'
-                            ? a.isFiat
-                            : pickerFilter === 'Crypto'
-                              ? a.isCrypto
-                              : a.code.startsWith(pickerFilter))
-                      )
-                      .map(a => (
+                    <div className="wk-picker-results" key={pickerFilter}>
+                      {!visiblePickerAssets.length && (
+                        <div className="wk-picker-empty" role="status">
+                          <b>No currencies available</b>
+                          <p>Choose another filter.</p>
+                        </div>
+                      )}
+                      {visiblePickerAssets.map(a => (
                         <button
                           type="button"
                           className="wk-choice wk-picker-row"
@@ -1923,6 +1879,7 @@ export function WalletPanel({
                           </span>
                         </button>
                       ))}
+                    </div>
                   </WalletSheet>
                 )}
               </form>
@@ -1940,6 +1897,8 @@ export function WalletPanel({
                 {review.withdrawal && (
                   <>
                     <button
+                      aria-busy={work === 'code'}
+                      disabled={busy}
                       onClick={() =>
                         void run(async w => {
                           await w.requestCode(review);
@@ -1947,6 +1906,7 @@ export function WalletPanel({
                         }, 'code')
                       }
                     >
+                      {work === 'code' && <WalletSpinner />}
                       Request verification code
                     </button>
                     <WalletTextField
@@ -1969,7 +1929,9 @@ export function WalletPanel({
                   <button onClick={() => setReview(undefined)}>Edit</button>{' '}
                   <button
                     className="primary"
+                    aria-busy={work === 'submit'}
                     disabled={
+                      busy ||
                       Boolean(view.outcome) ||
                       (review.withdrawal && !code.trim())
                     }
@@ -1983,6 +1945,7 @@ export function WalletPanel({
                       }, 'submit')
                     }
                   >
+                    {work === 'submit' && <WalletSpinner />}
                     {review.confirm}
                   </button>
                 </div>
@@ -2015,7 +1978,18 @@ export function ChatWallet({ id }: { id: string }) {
         onClose={() => setOpen(false)}
       >
         {open && (
-          <WalletPanel chatId={id} close={() => dialog.current?.close()} />
+          <>
+            <div className="wk-chat-dismiss">
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => dialog.current?.close()}
+              >
+                ×
+              </button>
+            </div>
+            <WalletPanel chatId={id} close={() => dialog.current?.close()} />
+          </>
         )}
       </dialog>
     </>
