@@ -154,7 +154,11 @@ $NavTabs__ProfileAvatar__size: 28px;
 }
 
 .NavTabs__ItemIcon--Wallet {
-  @include NavTabs__Icon('../images/icons/v3/payment/payment.svg');
+  background: #702fad url('../images/letknow/letknow_bird.svg') center / contain
+    no-repeat;
+  border-radius: 50%;
+  width: 32px;
+  height: 32px;
 }
 
 .NavTabs__ItemIcon--Calls {
@@ -181,9 +185,9 @@ $NavTabs__ProfileAvatar__size: 28px;
   display: grid;
   grid-template-rows:
     [Chats] auto
-    [Wallet] auto
     [Calls] auto
     [Stories] auto
+    [Wallet] auto
     1fr
     [Settings] auto;
   align-items: center;

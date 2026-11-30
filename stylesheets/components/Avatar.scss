@@ -24,6 +24,15 @@
     background-color: var(--module-Avatar__contents-bg);
     color: var(--module-Avatar__contents-fg);
 
+    &:has(> .module-Avatar__label) {
+      background-image: linear-gradient(#accefa, #4188e8);
+      color: #123a83;
+    }
+    &:has(> .module-Avatar__icon--group) {
+      background-image: linear-gradient(#d6b6eb, #9653de);
+      color: white;
+    }
+
     .module-Avatar__icon {
       background-color: currentColor;
     }

@@ -820,6 +820,7 @@ const CHAT_CALLS = {
   subscriptions: 'v1/subscription',
   subscriptionConfiguration: 'v1/subscription/configuration',
   transferArchive: 'v1/devices/transfer_archive',
+  reserveUsername: 'v1/accounts/username_hash/reserve',
   confirmUsername: 'v1/accounts/username_hash/confirm',
   whoami: 'v1/accounts/whoami',
 };
@@ -1726,6 +1727,7 @@ socketManager.on('serverAlerts', alerts => {
 });
 
 const cds = new CDSI(libsignalNet, {
+  nitro: chatServiceUrl === 'https://chat.stage.letknow.info',
   logger: log,
   proxyUrl,
 
@@ -2637,6 +2639,20 @@ export async function reserveUsername({
 }): Promise<{
   usernameHash: Uint8Array<ArrayBuffer>;
 }> {
+  if (chatServiceUrl === 'https://chat.stage.letknow.info') {
+    const response = await _ajax({
+      host: 'chatService',
+      call: 'reserveUsername',
+      httpType: 'PUT',
+      jsonData: { usernameHashes: hashes.map(hash => Bytes.toBase64url(hash)) },
+      responseType: 'json',
+      abortSignal,
+      zodSchema: z.object({
+        usernameHash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+      }),
+    });
+    return { usernameHash: Buffer.from(response.usernameHash, 'base64url') };
+  }
   const usernameHash = await _retry(
     async () => {
       const chat = await socketManager.getAuthenticatedApi();

@@ -408,6 +408,8 @@ function Receipt({
     ['amount', 'withdrawalAmount', 'depositAmount'].includes(k)
   );
   const title = op?.operationType;
+  const internalTransfer =
+    title === 'SEND_TO_USER' || title === 'RECEIVE_FROM_USER';
   return (
     <WalletSheet title="Transaction details" close={close}>
       {!data ? (
@@ -458,7 +460,11 @@ function Receipt({
                   <dl>
                     {rows.map(([k, v]) => (
                       <div key={k}>
-                        <dt>{labels[k] ?? readable(k)}</dt>
+                        <dt>
+                          {internalTransfer && k === 'cryptoAmount'
+                            ? 'Amount'
+                            : (labels[k] ?? readable(k))}
+                        </dt>
                         <dd>{v}</dd>
                       </div>
                     ))}

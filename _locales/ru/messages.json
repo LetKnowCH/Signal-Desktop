@@ -1107,7 +1107,7 @@
     "messageformat": "Полученные"
   },
   "icu:sendMessage": {
-    "messageformat": "Сообщение"
+    "messageformat": "Сообщение LetKnow"
   },
   "icu:showMembers": {
     "messageformat": "Показать участников"
@@ -6116,6 +6116,24 @@
   },
   "icu:ProfileEditor--info--pnp--no-username": {
     "messageformat": "Теперь люди могут писать вам сообщения, используя выбранное вами имя пользователя, поэтому вам не нужно делиться вашим номером телефона."
+  },
+  "icu:Bio--available": {
+    "messageformat": "Готов ответить на вопросы"
+  },
+  "icu:Bio--quiet": {
+    "messageformat": "Не беспокоить."
+  },
+  "icu:Bio--call": {
+    "messageformat": "На конференц-звонке"
+  },
+  "icu:Bio--meeting": {
+    "messageformat": "На встрече. Только срочные вопросы."
+  },
+  "icu:Bio--away": {
+    "messageformat": "Вне офиса. Отвечу завтра."
+  },
+  "icu:Chats--search-hint": {
+    "messageformat": "Поиск по имени, имени пользователя или номеру"
   },
   "icu:Bio--speak-freely": {
     "messageformat": "Говорите свободно"

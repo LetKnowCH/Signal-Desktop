@@ -124,7 +124,7 @@ export function LeftPaneSearchInput({
   } else if (filterPressed) {
     label = i18n('icu:searchUnreadChats');
   } else {
-    label = i18n('icu:search');
+    label = i18n('icu:Chats--search-hint');
   }
 
   return (

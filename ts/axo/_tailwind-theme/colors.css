@@ -138,8 +138,8 @@
 
 /* prettier-ignore */
 @theme {
-  --axo-color-label-accent:               light-dark(#030ffc, #99a1ff);
-  --axo-color-label-accent-disabled:      light-dark(--alpha(#030ffc / 25%), --alpha(#99a1ff / 25%));
+  --axo-color-label-accent:               light-dark(#702fad, #d9b8ff);
+  --axo-color-label-accent-disabled:      light-dark(--alpha(#702fad / 25%), --alpha(#d9b8ff / 25%));
   --axo-color-label-affirmative:          light-dark(#00a015, #30d150);
   --axo-color-label-affirmative-disabled: light-dark(--alpha(#00a015 / 25%), --alpha(#30d150 / 25%));
   --axo-color-label-warning:              light-dark(#332900, #ffde5b);
@@ -154,8 +154,8 @@
 @layer theme {
   @media (prefers-contrast: more) {
     :root {
-      --axo-color-label-accent:               light-dark(#000cf3, #b6bcff);
-      --axo-color-label-accent-disabled:      light-dark(--alpha(#000cf3 / 40%), --alpha(#b6bcff / 40%));
+      --axo-color-label-accent:               light-dark(#58208c, #efdcff);
+      --axo-color-label-accent-disabled:      light-dark(--alpha(#58208c / 40%), --alpha(#efdcff / 40%));
       --axo-color-label-affirmative:          light-dark(#005b0c, #10f53e);
       --axo-color-label-affirmative-disabled: light-dark(--alpha(#005b0c / 40%), --alpha(#10f53e / 40%));
       --axo-color-label-warning:              light-dark(#332900, #ffde5b);
@@ -339,12 +339,12 @@
 
 /* prettier-ignore */
 @theme {
-  --axo-color-fill-accent:                     light-dark(#4655ff, #5563ff);
-  --axo-color-fill-accent-pressed:             light-dark(#3b4af4, #616eff);
-  --axo-color-fill-accent-bright:              light-dark(#b2b9ff, #b2b9ff);
-  --axo-color-fill-accent-bright-pressed:      light-dark(#a8b0ff, #a8b0ff);
-  --axo-color-fill-accent-tint:                light-dark(--alpha(#030ffc / 6%), --alpha(#99a1ff / 12%));
-  --axo-color-fill-accent-tint-pressed:        light-dark(--alpha(#030ffc / 10%), --alpha(#99a1ff / 16%));
+  --axo-color-fill-accent:                     light-dark(#702fad, #793bb2);
+  --axo-color-fill-accent-pressed:             light-dark(#58208c, #7840ac);
+  --axo-color-fill-accent-bright:              light-dark(#d9b8ff, #d9b8ff);
+  --axo-color-fill-accent-bright-pressed:      light-dark(#c6a1eb, #c6a1eb);
+  --axo-color-fill-accent-tint:                light-dark(--alpha(#702fad / 6%), --alpha(#d9b8ff / 12%));
+  --axo-color-fill-accent-tint-pressed:        light-dark(--alpha(#702fad / 10%), --alpha(#d9b8ff / 16%));
 
   --axo-color-fill-affirmative:                light-dark(#09a523, #07ab23);
   --axo-color-fill-affirmative-pressed:        light-dark(#089b21, #08b525);
@@ -376,12 +376,12 @@
 @layer theme {
   @media (prefers-contrast: more) {
     :root {
-      --axo-color-fill-accent:                     light-dark(#1f31ff, #2536f9);
-      --axo-color-fill-accent-pressed:             light-dark(#0519ff, #2e3ffa);
-      --axo-color-fill-accent-bright:              light-dark(#b2b9ff, #b2b9ff);
-      --axo-color-fill-accent-bright-pressed:      light-dark(#a8b0ff, #a8b0ff);
-      --axo-color-fill-accent-tint:                light-dark(--alpha(#030ffc / 10%), --alpha(#99a1ff / 18%));
-      --axo-color-fill-accent-tint-pressed:        light-dark(--alpha(#030ffc / 14%), --alpha(#99a1ff / 22%));
+      --axo-color-fill-accent:                     light-dark(#58208c, #662e98);
+      --axo-color-fill-accent-pressed:             light-dark(#481770, #58208c);
+      --axo-color-fill-accent-bright:              light-dark(#d9b8ff, #d9b8ff);
+      --axo-color-fill-accent-bright-pressed:      light-dark(#c6a1eb, #c6a1eb);
+      --axo-color-fill-accent-tint:                light-dark(--alpha(#702fad / 10%), --alpha(#d9b8ff / 18%));
+      --axo-color-fill-accent-tint-pressed:        light-dark(--alpha(#702fad / 14%), --alpha(#d9b8ff / 22%));
 
       --axo-color-fill-affirmative:                light-dark(#007514, #007514);
       --axo-color-fill-affirmative-pressed:        light-dark(#006b12, #008016);
@@ -467,7 +467,7 @@
   --axo-color-border-primary:               light-dark(--alpha(#000000 / 6%), --alpha(#ffffff / 6%));
   --axo-color-border-secondary:             light-dark(--alpha(#000000 / 12%), --alpha(#ffffff / 12%));
   --axo-color-border-tertiary:              light-dark(--alpha(#000000 / 24%), --alpha(#ffffff / 24%));
-  --axo-color-border-selected:              light-dark(#4655ff, #c9ceff);
+  --axo-color-border-selected:              light-dark(#702fad, #c9ceff);
   --axo-color-border-selected-oncolor:      light-dark(#fafafa, #fafafa);
   --axo-color-border-focused-inner:         light-dark(#ffffff, #000000);
   --axo-color-border-focused-outer:         light-dark(#808190, #c9cbda);

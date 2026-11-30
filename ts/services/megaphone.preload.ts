@@ -1,6 +1,7 @@
 // Copyright 2025 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { isLetKnow } from '../letknow/isLetKnow.dom.ts';
 import { createLogger } from '../logging/log.std.ts';
 import * as Errors from '../types/errors.std.ts';
 import {
@@ -190,6 +191,8 @@ export function isMegaphoneShowable(
   } = megaphone;
 
   if (
+    (isLetKnow() &&
+      (primaryCtaId === 'donate' || secondaryCtaId === 'donate')) ||
     isFinished ||
     nowMs < dontShowBeforeEpochMs ||
     nowMs > dontShowAfterEpochMs

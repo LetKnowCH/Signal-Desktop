@@ -4,6 +4,7 @@
 import { readdir, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import pMap from 'p-map';
+import { brandMessages } from '../ts/letknow/brandMessages.std.ts';
 
 /**
  * @param {unknown} value
@@ -33,6 +34,8 @@ async function compact({ sourceDir, targetDir, locale, keys }) {
 
   const json = JSON.parse(await readFile(sourcePath, 'utf8'));
 
+  brandMessages(json, english);
+
   /** @type {Array<string | null>} */
   const result = [];
   for (const key of keys) {
@@ -61,6 +64,9 @@ const rootDir = join(import.meta.dirname, '..');
 const sourceDir = join(rootDir, '_locales');
 const targetDir = join(rootDir, 'build', 'compact-locales');
 
+const english = JSON.parse(
+  await readFile(join(sourceDir, 'en', 'messages.json'), 'utf8')
+);
 const locales = await readdir(sourceDir);
 
 const allKeys = await pMap(

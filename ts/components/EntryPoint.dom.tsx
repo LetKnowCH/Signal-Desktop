@@ -5,7 +5,7 @@ import type { JSX } from 'react';
 
 import { tw } from '../axo/tw.dom.tsx';
 import { TitlebarDragArea } from './TitlebarDragArea.dom.tsx';
-import { ThemeType } from '../types/Util.std.ts';
+import type { ThemeType } from '../types/Util.std.ts';
 
 import type { LocalizerType } from '../types/Util.std.ts';
 import { AxoButton } from '../axo/AxoButton.dom.tsx';
@@ -22,11 +22,7 @@ export type Props = {
   startStandaloneRegistration: () => void;
 };
 
-export function EntryPoint({
-  i18n,
-  startLinkProcess,
-  theme,
-}: Props): JSX.Element {
+export function EntryPoint({ i18n, startLinkProcess }: Props): JSX.Element {
   return (
     <div
       className={tw(
@@ -54,11 +50,7 @@ export function EntryPoint({
               <Spacer className={tw('h-5')} />
               <img
                 className={tw('size-80 min-h-20 min-w-20 shrink')}
-                src={
-                  theme === ThemeType.light
-                    ? 'images/splash--light.svg'
-                    : 'images/splash--dark.svg'
-                }
+                src="build/icons/png/512x512.png"
                 alt=""
               />
               <div

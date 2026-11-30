@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { WalletPanel } from '../../letknow/WalletPanel.preload.tsx';
-import { walletEnabled } from '../../letknow/Wallet.preload.ts';
+import { isLetKnow } from '../../letknow/isLetKnow.dom.ts';
 import { memo, useCallback } from 'react';
 import type { ReactNode, JSX } from 'react';
 import { useSelector } from 'react-redux';
@@ -76,7 +76,7 @@ export const SmartNavTabs = memo(function SmartNavTabs({
       onChangeLocation={onChangeLocation}
       onToggleNavTabsCollapse={onToggleNavTabsCollapse}
       renderCallsTab={renderCallsTab}
-      renderWalletTab={walletEnabled() ? () => <WalletPanel /> : undefined}
+      renderWalletTab={isLetKnow() ? () => <WalletPanel /> : undefined}
       renderChatsTab={renderChatsTab}
       renderStoriesTab={renderStoriesTab}
       renderSettingsTab={renderSettingsTab}

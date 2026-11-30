@@ -1,6 +1,7 @@
 // Copyright 2021 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { isLetKnow } from '../letknow/isLetKnow.dom.ts';
 import {
   useCallback,
   useEffect,
@@ -307,6 +308,7 @@ type PropsFunctionType = {
   setGlobalDefaultBubbleColor: (
     bubbleColor: ChatStyle['bubbleColor']
   ) => unknown;
+  onOpenArchivedChats?: () => void;
   setSettingsLocation: (settingsLocation: SettingsLocation) => unknown;
   showPinChangeModal: () => void;
   showToast: (toast: AnyToast) => unknown;
@@ -612,6 +614,7 @@ export function Preferences({
   selectedSpeaker,
   sentMediaQualitySetting,
   setGlobalDefaultBubbleColor,
+  onOpenArchivedChats,
   setSettingsLocation,
   shouldShowUpdateDialog,
   showPinChangeModal,
@@ -2573,14 +2576,36 @@ export function Preferences({
                   }
                 />
               )}
-              <PreferencesButton
-                symbol="heart"
-                label={i18n('icu:Preferences__button--donate')}
-                current={isDonationsPage(settingsLocation.page)}
-                onClick={() =>
-                  setSettingsLocation({ page: SettingsPage.Donations })
-                }
-              />
+              {isLetKnow() && (
+                <>
+                  <PreferencesButton
+                    symbol="block"
+                    label={i18n('icu:Preferences--blocked-users')}
+                    current={settingsLocation.page === SettingsPage.Blocked}
+                    onClick={() =>
+                      setSettingsLocation({ page: SettingsPage.Blocked })
+                    }
+                  />
+                  {onOpenArchivedChats && (
+                    <PreferencesButton
+                      symbol="archive"
+                      label={i18n('icu:archivedConversations')}
+                      current={false}
+                      onClick={onOpenArchivedChats}
+                    />
+                  )}
+                </>
+              )}
+              {!isLetKnow() && (
+                <PreferencesButton
+                  symbol="heart"
+                  label={i18n('icu:Preferences__button--donate')}
+                  current={isDonationsPage(settingsLocation.page)}
+                  onClick={() =>
+                    setSettingsLocation({ page: SettingsPage.Donations })
+                  }
+                />
+              )}
               <div className={tw('mx-3.5 my-2 border-be border-primary')} />
               <PreferencesButton
                 symbol="settings"
@@ -2637,7 +2662,8 @@ export function Preferences({
                 current={
                   settingsLocation.page === SettingsPage.Privacy ||
                   settingsLocation.page === SettingsPage.PNP ||
-                  settingsLocation.page === SettingsPage.Blocked
+                  (!isLetKnow() &&
+                    settingsLocation.page === SettingsPage.Blocked)
                 }
                 onClick={() =>
                   setSettingsLocation({ page: SettingsPage.Privacy })

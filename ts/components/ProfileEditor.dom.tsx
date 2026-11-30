@@ -116,24 +116,24 @@ type DefaultBio = {
 function getDefaultBios(i18n: LocalizerType): Array<DefaultBio> {
   return [
     {
-      i18nLabel: i18n('icu:Bio--speak-freely'),
+      i18nLabel: i18n('icu:Bio--available'),
       emojiParent: Emoji.WAVE,
     },
     {
-      i18nLabel: i18n('icu:Bio--encrypted'),
+      i18nLabel: i18n('icu:Bio--quiet'),
       emojiParent: Emoji.ZIPPER_MOUTH_FACE,
     },
     {
-      i18nLabel: i18n('icu:Bio--free-to-chat'),
-      emojiParent: Emoji.THUMBS_UP,
+      i18nLabel: i18n('icu:Bio--call'),
+      emojiParent: Emoji.MASK,
     },
     {
-      i18nLabel: i18n('icu:Bio--coffee-lover'),
-      emojiParent: Emoji.COFFEE,
+      i18nLabel: i18n('icu:Bio--meeting'),
+      emojiParent: Emoji.CAR,
     },
     {
-      i18nLabel: i18n('icu:Bio--taking-break'),
-      emojiParent: Emoji.MOBILE_PHONE_OFF,
+      i18nLabel: i18n('icu:Bio--away'),
+      emojiParent: Emoji.LAST_QUARTER_MOON_FACE,
     },
   ];
 }

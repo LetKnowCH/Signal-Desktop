@@ -25,7 +25,7 @@ import { AccountLockedScreen } from './stages/AccountLocked.dom.tsx';
 import { CONTACT_SUPPORT_URL } from '../../util/contactSupport.dom.tsx';
 import { openLinkInWebBrowser } from '../../util/openLinkInWebBrowser.dom.ts';
 import { InstallScreenUpdateDialog } from '../installScreen/InstallScreenUpdateDialog.dom.tsx';
-import { ThemeType } from '../../types/Util.std.ts';
+import type { ThemeType } from '../../types/Util.std.ts';
 
 import type { LocalizerType } from '../../types/I18N.std.ts';
 import type { ActionCreator } from '../../state/types.std.ts';
@@ -113,7 +113,6 @@ export function StandaloneRegistration({
   countries,
   i18n,
   readyForUpdates,
-  theme,
 
   // The workflow
   cancelRegistration,
@@ -282,11 +281,7 @@ export function StandaloneRegistration({
       <TitlebarDragArea />
       <img
         className="StandaloneRegistration--SignalLogo"
-        src={
-          theme === ThemeType.light
-            ? 'images/signal-logo-with-text--light.svg'
-            : 'images/signal-logo-with-text--dark.svg'
-        }
+        src="build/icons/png/512x512.png"
         alt={i18n('icu:StandaloneRegistration--signal-logo')}
       />
       <div className={tw('min-h-10')} />

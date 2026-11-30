@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { ChatWallet } from '../../letknow/WalletPanel.preload.tsx';
-import { walletEnabled } from '../../letknow/Wallet.preload.ts';
+import { isLetKnow } from '../../letknow/isLetKnow.dom.ts';
 import { useCallback, useMemo, memo } from 'react';
 import { useSelector } from 'react-redux';
 import { CompositionArea } from '../../components/CompositionArea.dom.tsx';
@@ -278,7 +278,7 @@ export const SmartCompositionArea = memo(function SmartCompositionArea({
 
   return (
     <>
-      {walletEnabled() &&
+      {isLetKnow() &&
         !isGroup &&
         !conversation.isMe &&
         !conversation.isBlocked &&

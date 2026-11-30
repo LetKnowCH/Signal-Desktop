@@ -1,6 +1,7 @@
 // Copyright 2021 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { isLetKnow } from '../letknow/isLetKnow.dom.ts';
 import { useEffect, useState, type JSX, type ReactNode } from 'react';
 import { strictAssert } from '../util/assert.std.ts';
 import type { LocalizerType } from '../types/Util.std.ts';
@@ -109,7 +110,7 @@ function BadgeDialogWithBadges({
                   </p>
                 </AxoDialog.Description>
               </div>
-              {!areWeASubscriber && (
+              {!isLetKnow() && !areWeASubscriber && (
                 <div className={tw('mb-2.5 flex justify-center')}>
                   <AxoButton.Root
                     size="lg"

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { isLetKnow } from './isLetKnow.dom.ts';
 import fetch from 'node-fetch';
 import { isIP } from 'node:net';
 import {
@@ -15,7 +16,6 @@ import type {
   Invoice,
   ShopSettings,
 } from './merchant.std.ts';
-import { Agent } from 'node:https';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { z } from 'zod';
 import { DataReader, DataWriter } from '../sql/Client.preload.ts';
@@ -24,16 +24,9 @@ import { isDone as isRegistrationDone } from '../util/registration.preload.ts';
 import { HTTPError } from '../types/HTTPError.std.ts';
 import { getWalletCredential } from '../textsecure/WebAPI.preload.ts';
 
-const host = 'https://monolith.letknow.com/mobile/';
-const directory = 'https://localhost:18443/v1/wallet-link';
-const directoryAgent = new Agent({
-  ca: '-----BEGIN CERTIFICATE-----\nMIIBijCCATCgAwIBAgIUEcp4ojKuZH4KvL2XNtYuwZQ113cwCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEwMzE5NDQyNFoXDTI3MDUwMjE5\nNDQyNFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAEtJ8AyuPXHxHyBAQr5riH5SHuKot5XkHuiSB1HU8ZkpSFaC0HL11BED1w\navXpQdzBAQ7JhMkPUyioA+Dcy0QyZaNgMF4wHQYDVR0OBBYEFMsTR/EKg6fASH42\nC/UZQhkJXHq5MBoGA1UdEQQTMBGCCWxvY2FsaG9zdIcEfwAAATAMBgNVHRMBAf8E\nAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqGSM49BAMCA0gAMEUCIQCj78u0\nHefTwa7xp1KHyad6dcjyqSR+r0bFCM7vxCSW8wIgSHdrDlQSRK8WYzKIUuVDWuXP\nOB6JcLai7ybUtRwqSWY=\n-----END CERTIFICATE-----\n',
-});
-export function walletEnabled(): boolean {
-  return (
-    window.SignalContext.config.serverUrl === 'https://chat.stage.letknow.info'
-  );
-}
+const walletOrigin = 'https://wallet.stage.letknow.info';
+const host = walletOrigin + '/v1/wallet/';
+const directory = walletOrigin + '/v1/wallet-link';
 type Fields = Record<string, string | boolean | number>;
 const money = z.union([z.string(), z.number()]).transform(String);
 const balance = z.object({
@@ -86,7 +79,7 @@ type State = {
   owner: string;
   deviceId: string;
   session?: Session;
-  linked?: boolean;
+  linkedDirectory?: string;
   portfolio?: Portfolio;
   history?: Activity[];
   historyAt?: number;
@@ -98,6 +91,7 @@ export type Review = {
   lines: Array<[string, string]>;
   confirm: string;
   withdrawal?: boolean;
+  emailOtpRequired?: boolean;
 };
 type Attempt = {
   review: Review;
@@ -127,18 +121,14 @@ async function fetchWallet(
   authorization?: string,
   accept = 'application/json'
 ) {
-  const local = url.origin === new URL(directory).origin;
+  if (url.origin !== walletOrigin) throw Error('Unexpected wallet endpoint.');
   const proxy = window.SignalContext.config.walletProxy;
   const response = await fetch(url, {
     method,
     redirect: 'error',
     size: (accept === 'application/json' ? 2 : 64) * 1024 * 1024,
     signal: AbortSignal.timeout(20000),
-    agent: local
-      ? directoryAgent
-      : proxy
-        ? new HttpsProxyAgent(proxy)
-        : undefined,
+    agent: proxy ? new HttpsProxyAgent(proxy) : undefined,
     headers: {
       Accept: accept,
       ...(authorization && { Authorization: authorization }),
@@ -148,7 +138,7 @@ async function fetchWallet(
   });
   if (!response.ok) {
     let reason: string | undefined;
-    if (local && url.pathname === '/v1/invoices' && response.status === 400) {
+    if (url.pathname === '/v1/invoices' && response.status === 400) {
       const body = await response.json().catch(() => undefined);
       reason = z.object({ error: z.string() }).safeParse(body).data?.error;
     }
@@ -176,7 +166,7 @@ function endpoint(path: string, query?: Fields) {
   return url;
 }
 function owner() {
-  if (!walletEnabled()) throw Error('Wallet requires LetKnow staging.');
+  if (!isLetKnow()) throw Error('Wallet requires LetKnow staging.');
   return itemStorage.user.getCheckedAci();
 }
 async function save(state: State) {
@@ -294,10 +284,10 @@ const tuple = (key: string, value: string): [string, string] => [key, value];
 export class Wallet {
   constructor(private readonly state: State) {}
   view() {
-    const { linked, portfolio, history, historyAt, outcome, session } =
+    const { linkedDirectory, portfolio, history, historyAt, outcome, session } =
       this.state;
     return {
-      linked,
+      linked: linkedDirectory === walletOrigin,
       portfolio,
       history,
       historyAt,
@@ -338,7 +328,7 @@ export class Wallet {
     const verifying = Boolean(challenge);
     const reply = await (
       challenge
-        ? request(endpoint('2fa/verify'), 'POST', {
+        ? request(endpoint('login/verify'), 'POST', {
             challengeId: challenge,
             code,
           })
@@ -385,7 +375,7 @@ export class Wallet {
       try {
         await this.accept(
           (
-            await request(endpoint('refresh'), 'POST', {
+            await request(endpoint('session/refresh'), 'POST', {
               refreshToken: s.refresh,
             })
           ).data
@@ -413,16 +403,49 @@ export class Wallet {
       return (await get(true)).data;
     }
   }
+  async authenticatorSetupKey(): Promise<string | null> {
+    const { settings } = z
+      .object({
+        settings: z.object({ twoFaIsActive: z.boolean() }),
+      })
+      .parse(await this.read('account'));
+    if (settings.twoFaIsActive) return null;
+    return z
+      .object({ secret: z.string().trim().min(1) })
+      .parse(await this.read('account/authenticator')).secret;
+  }
+
+  async enableAuthenticator(password: string, code: string) {
+    if (!password || !/^\d{6}$/.test(code))
+      throw Error('Enter your wallet password and six-digit code.');
+    try {
+      const response = await request(
+        endpoint('account/authenticator'),
+        'POST',
+        { password, code },
+        'Bearer ' + (await this.token())
+      );
+      if (response.status !== 204) throw Error('Unexpected response.');
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 409) return;
+      if (error instanceof HttpError && error.status === 422)
+        throw Error('Check your wallet password and authenticator code.');
+      throw Error(
+        'Reopen these settings to check whether the authenticator was enabled.'
+      );
+    }
+  }
+
   async link() {
     await directoryCall('', { accessToken: await this.token() });
-    this.state.linked = true;
+    this.state.linkedDirectory = walletOrigin;
     await save(this.state);
   }
   private async clear() {
     const { owner: account, deviceId, outcome } = this.state;
     for (const key of [
       'session',
-      'linked',
+      'linkedDirectory',
       'portfolio',
       'history',
       'historyAt',
@@ -447,8 +470,8 @@ export class Wallet {
         total_balance_usd: money.nullish(),
         rates_updated_at: money.nullish(),
       })
-      .parse(await this.read('v2/merchant/get-balances'));
-    const currencies = asset.array().parse(await this.read('currencies/list'));
+      .parse(await this.read('balances'));
+    const currencies = asset.array().parse(await this.read('currencies'));
     this.state.portfolio = {
       balances: report.balances,
       currencies,
@@ -486,8 +509,8 @@ export class Wallet {
   ) {
     const params = { page, perPage: 50 };
     const raw = pending
-      ? await this.read('activities/pending-approval', params)
-      : await this.read('activities/list', { ...query, ...params });
+      ? await this.read('activity/pending', params)
+      : await this.read('activity', { ...query, ...params });
     const result = z
       .object({ data: activity.array(), hasMorePages: z.boolean() })
       .parse(raw);
@@ -515,18 +538,18 @@ export class Wallet {
   async pendingCount() {
     return z
       .object({ count: z.number() })
-      .parse(await this.read('activities/pending-approval/count')).count;
+      .parse(await this.read('activity/pending/count')).count;
   }
   async receipt(id: string) {
     return receiptSections(
-      await this.read('activities/detail', { operationId: id })
+      await this.read('activity/detail', { operationId: id })
     );
   }
   async exportActivity(query: ActivityQuery, format: ExportFormat) {
     const { route, mime } = exportFormats[format];
     const load = async (force: boolean) =>
       fetchWallet(
-        endpoint('activities/export-' + route),
+        endpoint('activity/export/' + route),
         'POST',
         query,
         'Bearer ' + (await this.token(force)),
@@ -543,7 +566,7 @@ export class Wallet {
   }
   async shops(page: number, search: string) {
     return z.object({ items: shopSummary.array(), lastPage: z.number() }).parse(
-      await this.read('merchant/get-stores', {
+      await this.read('shops', {
         page,
         perPage: 25,
         searchQuery: search,
@@ -551,7 +574,7 @@ export class Wallet {
     );
   }
   async shopSettings(id: number) {
-    return shopDetail.parse(await this.read('merchant/get-store', { id }));
+    return shopDetail.parse(await this.read('shops/detail', { id }));
   }
   async saveShop(id: number | undefined, settings: ShopSettings) {
     const { name, callback, withdrawal, ips, active } = settings;
@@ -573,9 +596,7 @@ export class Wallet {
     const token = await this.token();
     try {
       const response = await fetchWallet(
-        endpoint(
-          id == null ? 'merchant/create-store' : 'merchant/update-store'
-        ),
+        endpoint(id == null ? 'shops' : 'shops/update'),
         'POST',
         {
           ...(id != null && { id }),
@@ -604,7 +625,7 @@ export class Wallet {
     const result = z
       .object({ items: invoiceOrder.array(), lastPage: z.number() })
       .parse(
-        await this.read('merchant/payment-page/business/get-orders', {
+        await this.read('invoice-orders', {
           page,
           perPage: 25,
           dateFrom: 1,
@@ -722,9 +743,7 @@ export class Wallet {
         address2: z.string().nullish(),
         destinationTag: money.nullish(),
       })
-      .parse(
-        await this.read('merchant/get-crypto-deposit-address', { currency })
-      );
+      .parse(await this.read('deposits/address', { currency }));
     check(row.currency === currency);
     return row;
   }
@@ -749,7 +768,7 @@ export class Wallet {
         ),
         referenceNumber: z.string().nullish(),
       })
-      .parse(await this.read('merchant/get-user-banks', { currencyCode }));
+      .parse(await this.read('deposits/banks', { currencyCode }));
     return {
       ...result,
       banks: result.banks.filter(b => b.currencyCode === currencyCode),
@@ -776,9 +795,7 @@ export class Wallet {
         fee: money,
         amount: money,
       })
-      .parse(
-        await this.read('merchant/get-estimate-deposit-fee', { bankId, amount })
-      );
+      .parse(await this.read('deposits/fee', { bankId, amount }));
     check(
       quote.currencyCode === currency &&
         scaled(quote.netAmount) === scaled(amount) &&
@@ -801,7 +818,7 @@ export class Wallet {
       return v ? [tuple(label, v)] : [];
     });
     return this.review({
-      path: 'merchant/create-deposit-intention',
+      path: 'deposits',
       status: 201,
       body: { bankId, amount },
       review: {
@@ -868,7 +885,7 @@ export class Wallet {
     const holder = z
       .object({ firstName: z.string(), lastName: z.string() })
       .parse(
-        await this.read('merchant/internal-transfer/check-recipient', {
+        await this.read('transfers/recipient', {
           email: dest,
         })
       );
@@ -880,7 +897,7 @@ export class Wallet {
         amountWithFee: money,
       })
       .parse(
-        await this.read('merchant/internal-transfer/estimate', undefined, {
+        await this.read('transfers/estimate', undefined, {
           currencyCode: currency,
           amount,
         })
@@ -903,7 +920,7 @@ export class Wallet {
       ],
     };
     return this.review({
-      path: 'merchant/internal-transfer/execute',
+      path: 'transfers',
       body: { email: dest, currencyCode: currency, amount },
       email: dest,
       conversationId,
@@ -918,7 +935,7 @@ export class Wallet {
         items: z.array(z.object({ key: z.string(), value: z.unknown() })),
       })
       .parse(
-        await this.read('global-configuration/get-public-config-items', {
+        await this.read('exchange/config', {
           key: 'public_exchange_pairs',
         })
       );
@@ -966,7 +983,7 @@ export class Wallet {
         processingFeeCurrency: z.string(),
         rate: money,
       })
-      .parse(await this.read('merchant/exchange/calculate', body));
+      .parse(await this.read('exchange/quote', body));
     check(
       q.baseCurrency === body.baseCurrency &&
         q.quotedCurrency === body.quotedCurrency &&
@@ -1003,7 +1020,7 @@ export class Wallet {
       },
       body,
       status: 200,
-      path: 'merchant/exchange/execute',
+      path: 'exchange',
     });
   }
   async estimateWithdrawal(
@@ -1023,7 +1040,7 @@ export class Wallet {
         networkFee: money,
       })
       .parse(
-        await this.read('merchant/crypto-withdraw/estimate', undefined, {
+        await this.read('withdrawals/estimate', undefined, {
           cryptoCurrency: currency,
           fiatCurrency: fiat,
           convertDirection: fiatInput ? 2 : 1,
@@ -1051,7 +1068,7 @@ export class Wallet {
       .object({
         LEGAL_LINKS: z.array(z.object({ key: z.string(), url: z.string() })),
       })
-      .parse((await request(endpoint('configs/list'))).data);
+      .parse((await request(endpoint('config'))).data);
     const terms = cfg.LEGAL_LINKS.find(
       x => x.key === 'TERMS_AND_CONDITIONS'
     )?.url;
@@ -1077,6 +1094,11 @@ export class Wallet {
       withdrawAddress: address,
       ...(tag && { withdrawDestinationTag: tag }),
     };
+    const { settings } = z
+      .object({
+        settings: z.object({ notificationEmail: z.string().nullish() }),
+      })
+      .parse(await this.read('account'));
     const q = z
       .object({
         cryptoCurrency: z.string(),
@@ -1087,7 +1109,7 @@ export class Wallet {
         networkFee: money,
       })
       .parse(
-        await this.read('merchant/crypto-withdraw/validate', undefined, {
+        await this.read('withdrawals/validate', undefined, {
           ...body,
           agreeTC: true,
           convertDirection: 1,
@@ -1101,11 +1123,12 @@ export class Wallet {
     return this.review({
       body: { ...body, ...(comment && { comment }) },
       status: 200,
-      path: 'merchant/crypto-withdraw',
+      path: 'withdrawals',
       review: {
         title: 'Review withdrawal',
         confirm: 'Withdraw',
         withdrawal: true,
+        emailOtpRequired: settings.notificationEmail != null,
         lines: [
           tuple('Address', address),
           tuple('Tag', tag),
@@ -1124,11 +1147,11 @@ export class Wallet {
   async requestCode(review: Review) {
     check(
       attempt?.review === review &&
-        Boolean(review.withdrawal) &&
+        Boolean(review.emailOtpRequired) &&
         performance.now() < attempt!.expires
     );
     await request(
-      endpoint('merchant/crypto-withdraw/send-otp'),
+      endpoint('withdrawals/otp'),
       'POST',
       {},
       'Bearer ' + (await this.token())
@@ -1142,8 +1165,10 @@ export class Wallet {
       check((await this.contactEmail(a.conversationId)) === a.email);
     const auth = await this.token();
     check(performance.now() < a.expires);
-    if (review.withdrawal && !code.trim())
-      throw Error('Enter the verification code.');
+    if (review.withdrawal && !/^\d{6}$/.test(code))
+      throw Error('Enter the six-digit authenticator code.');
+    if (review.emailOtpRequired && !/^\d{6}$/.test(otp))
+      throw Error('Enter the six-digit email code.');
     attempt = undefined;
     this.state.outcome =
       'Result unknown. Check wallet activity before another submission.';
@@ -1151,7 +1176,7 @@ export class Wallet {
     if (owner() !== this.state.owner)
       throw Error('The linked account changed.');
     const fields = review.withdrawal
-      ? { ...a.body, code, ...(otp && { otp }) }
+      ? { ...a.body, code, ...(review.emailOtpRequired && { otp }) }
       : a.body;
     const reply = await request(
       endpoint(a.path),

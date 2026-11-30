@@ -138,6 +138,12 @@ export async function reserveUsername(
       reservation: { previousUsername, username, hash: usernameHash },
     };
   } catch (error) {
+    if (error instanceof HTTPError) {
+      if (error.code === 409)
+        return { ok: false, error: ReserveUsernameError.Conflict };
+      if (error.code === 429)
+        return { ok: false, error: ReserveUsernameError.TooManyAttempts };
+    }
     if (error instanceof LibSignalErrorBase) {
       if (error.is(ErrorCode.UsernameNotAvailable)) {
         return { ok: false, error: ReserveUsernameError.Conflict };

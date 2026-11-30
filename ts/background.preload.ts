@@ -1,6 +1,7 @@
 // Copyright 2020 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { isLetKnow } from './letknow/isLetKnow.dom.ts';
 import lodash from 'lodash';
 import { createRoot } from 'react-dom/client';
 import PQueue from 'p-queue';
@@ -2303,7 +2304,7 @@ async function startApp(): Promise<void> {
       )
     );
 
-    drop(initializeDonationService());
+    if (!isLetKnow()) drop(initializeDonationService());
     initMegaphoneCheckService();
     pinReminderService.init();
     // delay unread reminders by some arbitrary amount to avoid reminding at startup

@@ -1,6 +1,7 @@
 // Copyright 2021 Signal Messenger, LLC
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { isLetKnow } from '../../../letknow/isLetKnow.dom.ts';
 import type { ReactNode, JSX, CSSProperties } from 'react';
 import { useEffect, useState, useCallback, useMemo } from 'react';
 import type { MuteExpiration } from '@signalapp/types';
@@ -513,11 +514,13 @@ export function ConversationDetails({
                   openLinkInWebBrowser(CONTACT_SUPPORT_URL);
                 }}
               />
-              <AxoClickableItem.Root
-                symbol="heart"
-                label={i18n('icu:BadgeDialog__become-a-sustainer-button')}
-                onClick={onNavigateToDonate}
-              />
+              {!isLetKnow() && (
+                <AxoClickableItem.Root
+                  symbol="heart"
+                  label={i18n('icu:BadgeDialog__become-a-sustainer-button')}
+                  onClick={onNavigateToDonate}
+                />
+              )}
             </List>
           </>
         )}

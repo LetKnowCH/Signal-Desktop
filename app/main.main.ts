@@ -639,7 +639,7 @@ const rootDir = getAppRootDir();
 if (OS.isWindows()) {
   windowIcon = join(rootDir, 'build', 'icons', 'win', 'icon.ico');
 } else if (OS.isLinux()) {
-  windowIcon = join(rootDir, 'images', 'signal-logo-desktop-linux.png');
+  windowIcon = join(rootDir, 'build', 'icons', 'png', '512x512.png');
 } else {
   windowIcon = join(rootDir, 'build', 'icons', 'png', '512x512.png');
 }
@@ -2976,7 +2976,7 @@ ipc.on('get-config', async event => {
     appInstance: process.env.NODE_APP_INSTANCE || undefined,
     walletProxy:
       process.env.LETKNOW_PAYMENT_PROXY ||
-      (await resolveSystemProxy('https://monolith.letknow.com/mobile/')),
+      (await resolveSystemProxy('https://wallet.stage.letknow.info')),
     proxyUrl:
       process.env.HTTPS_PROXY ||
       process.env.https_proxy ||

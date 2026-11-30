@@ -5,7 +5,6 @@ import type { JSX } from 'react';
 
 import type { LocalizerType } from '../types/Util.std.ts';
 import { useEscapeHandling } from '../hooks/useEscapeHandling.dom.ts';
-import { tw } from '../axo/tw.dom.tsx';
 
 export type AboutProps = Readonly<{
   closeAbout: () => unknown;
@@ -57,10 +56,9 @@ export function About({
           </a>
         </div>
         <div>
-          <a href="https://signal.org/legal">{i18n('icu:privacyPolicy')}</a>
-        </div>
-        <div className={tw('text-secondary')}>
-          {i18n('icu:signalNonProfit')}
+          <a href="https://signal.org/legal">
+            {i18n('icu:privacyPolicy')} (signal.org)
+          </a>
         </div>
       </div>
     </div>

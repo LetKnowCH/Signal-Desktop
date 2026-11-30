@@ -397,6 +397,8 @@ export namespace Emoji {
   export const HOUSE = PARENT_AND_ONLY_VARIANT('🏠');
   export const JOY = PARENT_AND_ONLY_VARIANT('😂');
   export const KISSING_HEART = PARENT_AND_ONLY_VARIANT('😘');
+  export const LAST_QUARTER_MOON_FACE = PARENT_AND_ONLY_VARIANT('🌜');
+  export const MASK = PARENT_AND_ONLY_VARIANT('😷');
   export const LIPSTICK = PARENT_AND_ONLY_VARIANT('💄');
   export const MICROPHONE = PARENT_AND_ONLY_VARIANT('🎤');
   export const MOBILE_PHONE_OFF = PARENT_AND_ONLY_VARIANT('📴');

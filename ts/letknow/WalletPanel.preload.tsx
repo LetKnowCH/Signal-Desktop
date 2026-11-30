@@ -26,6 +26,7 @@ import {
   walletActions as actions,
 } from './WalletDesign.dom.tsx';
 import type { WalletAction } from './WalletDesign.dom.tsx';
+import { WalletAuthenticator } from './WalletAuthenticator.preload.tsx';
 import { MerchantInvoices } from './MerchantInvoices.preload.tsx';
 import { MerchantShops } from './MerchantShops.preload.tsx';
 import {
@@ -1177,6 +1178,7 @@ export function WalletPanel({
                     </button>
                   )}
                 </div>
+                <WalletAuthenticator access={accessMerchant} />
                 <button
                   className="wk-card wk-choice"
                   onClick={() => setSignout(true)}
@@ -1896,33 +1898,37 @@ export function WalletPanel({
                 )}
                 {review.withdrawal && (
                   <>
-                    <button
-                      aria-busy={work === 'code'}
-                      disabled={busy}
-                      onClick={() =>
-                        void run(async w => {
-                          await w.requestCode(review);
-                          setNote('Verification code requested.');
-                        }, 'code')
-                      }
-                    >
-                      {work === 'code' && <WalletSpinner />}
-                      Request verification code
-                    </button>
                     <WalletTextField
-                      label="Verification code"
+                      label="Authenticator code"
                       value={code}
                       onValueChange={setCode}
                       inputMode="numeric"
                       autoComplete="one-time-code"
                     />
-                    <WalletTextField
-                      label="Additional OTP (if required)"
-                      value={otp}
-                      onValueChange={setOtp}
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                    />
+                    {review.emailOtpRequired && (
+                      <>
+                        <button
+                          aria-busy={work === 'code'}
+                          disabled={busy}
+                          onClick={() =>
+                            void run(async w => {
+                              await w.requestCode(review);
+                              setNote('Email code requested.');
+                            }, 'code')
+                          }
+                        >
+                          {work === 'code' && <WalletSpinner />}
+                          Send email code
+                        </button>
+                        <WalletTextField
+                          label="Email code"
+                          value={otp}
+                          onValueChange={setOtp}
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                        />
+                      </>
+                    )}
                   </>
                 )}
                 <div className="wk-footer">
@@ -1933,7 +1939,8 @@ export function WalletPanel({
                     disabled={
                       busy ||
                       Boolean(view.outcome) ||
-                      (review.withdrawal && !code.trim())
+                      (review.withdrawal && !/^\d{6}$/.test(code)) ||
+                      (review.emailOtpRequired && !/^\d{6}$/.test(otp))
                     }
                     onClick={() =>
                       void run(async w => {

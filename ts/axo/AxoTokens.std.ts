@@ -355,8 +355,8 @@ export namespace AxoTokens {
     export const Gradients: Record<GradientPresetName, Gradient> = {
       ultramarine: {
         deg: 180,
-        start: hexColor('#0552f0'),
-        end: hexColor('#2c6bed'),
+        start: hexColor('#702fad'),
+        end: hexColor('#702fad'),
       },
       basil: {
         deg: 180,

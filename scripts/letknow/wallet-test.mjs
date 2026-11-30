@@ -40,6 +40,7 @@ mock.module('../../ts/textsecure/WebAPI.preload.ts', {
 });
 mock.module('node-fetch', {
   defaultExport: async (url, options) => {
+    assert.equal(url.origin, 'https://wallet.stage.letknow.info');
     calls.push({ path: url.pathname, query:Object.fromEntries(url.searchParams),options });
     const reply = replies.shift();
     assert.ok(reply, 'unexpected network request');
@@ -83,6 +84,35 @@ test('a 2FA challenge creates no session until verification succeeds', async () 
   await withWallet(w => w.login('', '', '123456'));
   assert.equal(await withWallet(async w => w.view().signedIn), true);
 });
+test('authenticator setup only requests a key for an inactive wallet', async () => {
+  replies.push(ok({ settings: { twoFaIsActive: true } }));
+  assert.equal(await withWallet(w => w.authenticatorSetupKey()), null);
+  assert.equal(calls.at(-1).path, '/v1/wallet/account');
+
+  replies.push(ok({ settings: { twoFaIsActive: false } }), ok({ secret: 'test-key' }));
+  assert.equal(await withWallet(w => w.authenticatorSetupKey()), 'test-key');
+  assert.equal(calls.at(-1).path, '/v1/wallet/account/authenticator');
+  assert.equal(calls.at(-1).options.method, 'GET');
+  await assert.rejects(withWallet(w => w.enableAuthenticator('password', '123')));
+  replies.push({ status: 422 }, { status: 204 });
+  await assert.rejects(withWallet(w => w.enableAuthenticator('password', '123456')), /Check your wallet password/);
+  await withWallet(w => w.enableAuthenticator('password', '123456'));
+  assert.equal(calls.at(-1).path, '/v1/wallet/account/authenticator');
+  assert.equal(calls.at(-1).options.method, 'POST');
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), { password: 'password', code: '123456' });
+  assert.doesNotMatch(row.value, /test-key|password|123456/);
+});
+
+test('a wallet linked to the old local directory can link to staging', async () => {
+  row.value = JSON.stringify({ ...JSON.parse(row.value), linked: true });
+  assert.equal(await withWallet(async w => w.view().linked), false);
+  replies.push({ status: 204 });
+  await withWallet(w => w.link());
+  assert.equal(calls.at(-1).path, '/v1/wallet-link');
+  assert.equal(calls.at(-1).options.headers.Authorization, 'Basic test');
+  assert.equal(await withWallet(async w => w.view().linked), true);
+});
+
 test('rejects a fee mismatch and an invalid amount before execution', async () => {
   replies.push(holder, ok({ ...quote.body, amountWithFee: '0.11' }));
   await assert.rejects(
@@ -105,7 +135,7 @@ test('an uncertain submission survives reopening and cannot execute twice', asyn
   );
   assert.match(await withWallet(async w => w.view().outcome), /unknown/);
   await assert.rejects(withWallet(w => w.confirm(reviewed, '', '')));
-  const executions = calls.filter(c => c.path.endsWith('/execute'));
+  const executions = calls.filter(c => c.path === '/v1/wallet/transfers');
   assert.equal(executions.length, 1);
   assert.equal(executions[0].options.redirect, 'error');
   assert.equal(
@@ -137,12 +167,12 @@ test('a deposit instruction uses the selected bank and requires acknowledgement 
     )
   );
   assert.equal(
-    calls.filter(c => c.path.endsWith('create-deposit-intention')).length,
+    calls.filter(c => c.path === '/v1/wallet/deposits').length,
     0
   );
   replies.push({ status: 201 });
   await withWallet(w => w.confirm(review, '', ''));
-  assert.equal(calls.at(-1).path, '/mobile/merchant/create-deposit-intention');
+  assert.equal(calls.at(-1).path, '/v1/wallet/deposits');
   await withWallet(w => w.acknowledge());
 });
 test('exchange rejects a quote for another currency', async () => {
@@ -179,36 +209,50 @@ test('exchange rejects a quote for another currency', async () => {
     /quote/
   );
   assert.equal(
-    calls.filter(c => c.path.endsWith('exchange/execute')).length,
+    calls.filter(c => c.path === '/v1/wallet/exchange').length,
     0
   );
 });
-test('withdrawal requires a code and preserves the reviewed address and tag', async () => {
-  replies.push(
-    ok({
-      cryptoCurrency: 'BTC',
-      fiatCurrency: 'EUR',
-      cryptoAmount: '1',
-      fiatAmount: '10',
-      fee: '0.01',
-      networkFee: '0.001',
-    })
-  );
-  const review = await withWallet(w =>
-    w.withdraw('BTC', 'EUR', '1', 'test-address', 'test-tag', '', true)
-  );
-  await assert.rejects(
-    withWallet(w => w.confirm(review, '', '')),
-    /verification code/
-  );
-  replies.push(ok({}));
-  await withWallet(w => w.confirm(review, '654321', ''));
-  const body = JSON.parse(calls.at(-1).options.body);
-  assert.equal(body.withdrawAddress, 'test-address');
-  assert.equal(body.withdrawDestinationTag, 'test-tag');
-  assert.equal(body.code, '654321');
-  assert.equal(replies.length, 0);
-});
+for (const notificationEmail of [null, 'otp@example.test']) {
+  test(`withdrawal with ${notificationEmail ? 'an' : 'no'} OTP email`, async () => {
+    replies.push(
+      ok({ settings: { notificationEmail } }),
+      ok({
+        cryptoCurrency: 'BTC',
+        fiatCurrency: 'EUR',
+        cryptoAmount: '1',
+        fiatAmount: '10',
+        fee: '0.01',
+        networkFee: '0.001',
+      })
+    );
+    const review = await withWallet(w =>
+      w.withdraw('BTC', 'EUR', '1', 'test-address', 'test-tag', '', true)
+    );
+    await assert.rejects(
+      withWallet(w => w.confirm(review, '', '')),
+      /authenticator code/
+    );
+    assert.equal(review.emailOtpRequired, Boolean(notificationEmail));
+    if (notificationEmail) {
+      replies.push(ok({}));
+      await withWallet(w => w.requestCode(review));
+      assert.ok(calls.at(-1).path === '/v1/wallet/withdrawals/otp');
+      await assert.rejects(withWallet(w => w.confirm(review, '654321', '')), /email code/);
+    } else {
+      await assert.rejects(withWallet(w => w.requestCode(review)));
+    }
+    replies.push(ok({}));
+    await withWallet(w => w.confirm(review, '654321', '123456'));
+    const body = JSON.parse(calls.at(-1).options.body);
+    assert.equal(body.withdrawAddress, 'test-address');
+    assert.equal(body.withdrawDestinationTag, 'test-tag');
+    assert.equal(body.otp, notificationEmail ? '123456' : undefined);
+    assert.equal(body.code, '654321');
+    assert.equal(replies.length, 0);
+    await withWallet(w => w.acknowledge());
+  });
+}
 
 test('send conversions preserve large decimal amounts and round down asset units', () => {
   assert.equal(
@@ -278,7 +322,7 @@ test('exchange preview is read only and review requests a fresh quote', async ()
     '0.9 BTC'
   );
   assert.equal(
-    calls.filter(c => c.path.endsWith('exchange/execute')).length,
+    calls.filter(c => c.path === '/v1/wallet/exchange').length,
     0
   );
 });
@@ -374,6 +418,6 @@ test('activity applies server filters, preserves receipt units, and exports bina
   assert.deepEqual({...detail.transactionDetails},{amount:'10 EUR',networkFeeAmount:'0.1 BTC'});
   replies.push({status:200,bytes:[80,75,0,255]});
   assert.deepEqual([...await withWallet(w=>w.exportActivity(query,'XLSX'))],[80,75,0,255]);
-  assert.equal(calls.at(-1).path,'/mobile/activities/export-xls');
+  assert.equal(calls.at(-1).path,'/v1/wallet/activity/export/xls');
   assert.deepEqual(JSON.parse(calls.at(-1).options.body),query);
 });

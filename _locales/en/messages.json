@@ -1473,7 +1473,7 @@
     "description": "Label for the time a message was received"
   },
   "icu:sendMessage": {
-    "messageformat": "Message",
+    "messageformat": "LetKnow message",
     "description": "Placeholder text in the message entry field"
   },
   "icu:showMembers": {
@@ -8130,6 +8130,24 @@
   "icu:ProfileEditor--info--pnp--no-username": {
     "messageformat": "People can now message you using your optional username so you don’t have to give out your phone number.",
     "description": "Information shown in profile editor below pnp settings when no username is set"
+  },
+  "icu:Bio--available": {
+    "messageformat": "Available for inquiries"
+  },
+  "icu:Bio--quiet": {
+    "messageformat": "Do not disturb."
+  },
+  "icu:Bio--call": {
+    "messageformat": "On a conference call"
+  },
+  "icu:Bio--meeting": {
+    "messageformat": "In a meeting. Urgent matters only."
+  },
+  "icu:Bio--away": {
+    "messageformat": "Out of office. Will respond tomorrow."
+  },
+  "icu:Chats--search-hint": {
+    "messageformat": "Search for name, username, or number"
   },
   "icu:Bio--speak-freely": {
     "messageformat": "Speak Freely",

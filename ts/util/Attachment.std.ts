@@ -622,7 +622,7 @@ export const getSuggestedFilename = ({
       prefix = 'image';
       break;
     case 'saving-locally':
-      prefix = 'signal';
+      prefix = 'letknow';
       break;
     default:
       throw missingCaseError(scenario);

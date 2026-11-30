@@ -272,16 +272,6 @@ export function NavTabs({
               unreadCountBadgeType
             )}
           />
-          {renderWalletTab && (
-            <NavTabsItem
-              i18n={i18n}
-              id={NavTab.Wallet}
-              label="Wallet"
-              iconClassName="NavTabs__ItemIcon--Wallet"
-              navTabClassName="NavTabs__Item--Wallet"
-              unreadCount={0}
-            />
-          )}
           <NavTabsItem
             i18n={i18n}
             id={NavTab.Calls}
@@ -299,6 +289,16 @@ export function NavTabs({
               hasError={hasFailedStorySends}
               navTabClassName="NavTabs__Item--Stories"
               unreadCount={unreadStoriesCount}
+            />
+          )}
+          {renderWalletTab && (
+            <NavTabsItem
+              i18n={i18n}
+              id={NavTab.Wallet}
+              label="Wallet"
+              iconClassName="NavTabs__ItemIcon--Wallet"
+              navTabClassName="NavTabs__Item--Wallet"
+              unreadCount={0}
             />
           )}
           <NavTabsItem

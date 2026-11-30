@@ -133,7 +133,7 @@ const parseNotificationSetting = makeEnumParser(
   NotificationSetting.NameAndMessage
 );
 
-export const FALLBACK_NOTIFICATION_TITLE = 'Signal';
+export const FALLBACK_NOTIFICATION_TITLE = 'LetKnow Messenger';
 
 const SHOWN_EVENT = 'shown';
 

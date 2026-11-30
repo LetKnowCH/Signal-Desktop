@@ -58,20 +58,20 @@ export type ColorMapEntryType = Readonly<{
 const ColorEnum = Proto.AccountRecord.UsernameLink.Color;
 
 const DEFAULT_PRESET: ColorMapEntryType = {
-  fg: '#2449c0',
-  bg: '#506ecd',
-  tint: '#ecf0fb',
+  fg: '#6a3cb9',
+  bg: '#9b51e0',
+  tint: '#f5f3fb',
 };
 
 const COLOR_MAP: ReadonlyMap<number, ColorMapEntryType> = new Map([
-  [ColorEnum.BLUE, DEFAULT_PRESET],
+  [ColorEnum.BLUE, { fg: '#2449c0', bg: '#506ecd', tint: '#ecf0fb' }],
   [ColorEnum.WHITE, { fg: '#000000', bg: '#ffffff', tint: '#f5f5f5' }],
   [ColorEnum.GREY, { fg: '#464852', bg: '#6a6c75', tint: '#f0f0f1' }],
   [ColorEnum.OLIVE, { fg: '#73694f', bg: '#aa9c7c', tint: '#f6f5f2' }],
   [ColorEnum.GREEN, { fg: '#55733f', bg: '#7c9b69', tint: '#f1f5f0' }],
   [ColorEnum.ORANGE, { fg: '#d96b2d', bg: '#ee691a', tint: '#fef1ea' }],
   [ColorEnum.PINK, { fg: '#bb617b', bg: '#f77099', tint: '#fef1f5' }],
-  [ColorEnum.PURPLE, { fg: '#7651c5', bg: '#a183d4', tint: '#f5f3fb' }],
+  [ColorEnum.PURPLE, DEFAULT_PRESET],
 ]);
 
 export const PRINT_WIDTH = 424;
@@ -380,7 +380,8 @@ function UsernameLinkColors({
   onSave,
   onCancel,
 }: UsernameLinkColorsPropsType): JSX.Element {
-  const normalizedValue = value === ColorEnum.UNKNOWN ? ColorEnum.BLUE : value;
+  const normalizedValue =
+    value === ColorEnum.UNKNOWN ? ColorEnum.PURPLE : value;
 
   return (
     <div>
@@ -505,7 +506,7 @@ export function UsernameLinkEditor({
 
       saveAttachmentToDisk({
         data: pngData,
-        name: 'signal-username-qr-code.png',
+        name: 'letknow-username-qr-code.png',
       });
     },
     [saveAttachmentToDisk, pngData]

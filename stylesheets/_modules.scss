@@ -41,7 +41,7 @@
   margin-inline: 0;
 
   @include mixins.color-svg(
-    '../images/signal-logo.svg',
+    '../images/letknow/letknow_bird.svg',
     light-dark(variables.$color-ultramarine-logo, variables.$color-white)
   );
 

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import lodash from 'lodash';
 import * as LocaleMatcher from '@formatjs/intl-localematcher';
+import { brandMessages } from '../ts/letknow/brandMessages.std.ts';
 import { setupI18n } from '../ts/util/setupI18nMain.std.ts';
 import { shouldNeverBeCalled } from '../ts/util/shouldNeverBeCalled.std.ts';
 
@@ -146,7 +147,8 @@ export function load({
     const englishMessages = getLocaleMessages(rootDir, 'en');
 
     // We start with english, then overwrite that with anything present in locale
-    finalMessages = merge(englishMessages, matchedLocaleMessages);
+    finalMessages = merge({}, englishMessages, matchedLocaleMessages);
+    brandMessages(finalMessages, englishMessages);
   }
 
   const i18n = setupI18n(matchedLocale, finalMessages, {

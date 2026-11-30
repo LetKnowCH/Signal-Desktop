@@ -254,6 +254,7 @@ export function SmartPreferences(): JSX.Element | null {
   const { resetDefaultChatColor, setGlobalDefaultBubbleColor } =
     useAccountActions();
   const {
+    showArchivedConversations,
     resetAllChatColors,
     resetAllNotificationSettings: resetAllPerChatNotificationSettings,
   } = useConversationsActions();
@@ -1212,6 +1213,17 @@ export function SmartPreferences(): JSX.Element | null {
         selectedSpeaker={selectedSpeaker}
         sentMediaQualitySetting={sentMediaQualitySetting}
         setGlobalDefaultBubbleColor={setGlobalDefaultBubbleColor}
+        onOpenArchivedChats={async () => {
+          await changeLocation({
+            tab: NavTab.Chats,
+            details: { conversationId: undefined },
+          });
+          if (
+            getSelectedLocation(window.reduxStore.getState()).tab ===
+            NavTab.Chats
+          )
+            showArchivedConversations();
+        }}
         setSettingsLocation={setSettingsLocation}
         shouldShowUpdateDialog={shouldShowUpdateDialog}
         showPinChangeModal={showPinChangeModal}
